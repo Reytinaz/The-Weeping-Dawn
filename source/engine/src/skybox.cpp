@@ -87,6 +87,10 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
             float detail = texture(noiseTexture, p * 2.5 + vec3(0.5)).r * 0.3;
             return noise + detail;
         }
+        float mySmoothstep(float edge0, float edge1, float x) {
+            float t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
+        }
 
         uniform float sunGlowIntensity; 
 
@@ -187,8 +191,8 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                         float height = samplePos.y;
                         if (height > cloudTop) break;
 
-                        float heightFactor = smoothstep(cloudBottom, cloudBottom + 150.0, height) *
-                                                (1.0 - smoothstep(cloudTop - 150.0, cloudTop, height));
+                        float heightFactor = mySmoothstep(cloudBottom, cloudBottom + 150.0, height) *
+                                                (1.0 - mySmoothstep(cloudTop - 150.0, cloudTop, height));
 
                         float density = sampleCloudDensity(samplePos) * heightFactor * cloudDensity;
                         density -= (1.0 - cloudCover);

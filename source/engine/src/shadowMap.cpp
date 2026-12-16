@@ -103,7 +103,7 @@ Matrix4 ShadowMap::calculateLightMatrix(const Camera& camera,
     for (const auto& v : corners) {
         center.x += v.x; center.y += v.y; center.z += v.z;
     }
-    center = center * (1.0f / 8.0f);
+    //center = center * (1.0f / 8.0f);
 
     Vector3 toLight = -lightDir.normalized();
     float distance = (camera.farPlane - camera.nearPlane) * 10.0f;
