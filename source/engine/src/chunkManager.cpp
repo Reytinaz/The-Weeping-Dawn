@@ -1,13 +1,117 @@
-﻿#include "targetArch.hpp"
+#include "targetArch.hpp"
 #include "chunkManager.hpp"
 #include "engine.hpp"
 #include "dimensionManager.hpp"
-#include "cfloat"
+#include "biome.hpp"
+#include <cfloat>
+#include <cmath>
+#include <algorithm>
+
+static bool isChunkModified(const std::shared_ptr<Terrain>& chunk) {
+    if (!chunk) return false;
+    if (chunk->dirty) return true;
+    for (const auto& obj : chunk->objects) {
+        if (obj && obj->hierarchyDirty) return true;
+    }
+    return false;
+}
 
 ChunkManager::ChunkManager(int chunkSize, float gridSpacing, float heightScale, float viewDistance)
-    : chunkSize(chunkSize), gridSpacing(gridSpacing), heightScale(heightScale),
-    viewDistance(static_cast<int>(viewDistance * 125)), noise(nullptr), seed(0), engine(nullptr)
-{
+    : noise(nullptr), engine(nullptr), seed(0),
+    chunkSize(chunkSize), gridSpacing(gridSpacing), heightScale(heightScale),
+    viewDistance(static_cast<int>(viewDistance * 125)) {
+}
+
+ChunkManager::~ChunkManager() {
+    shutdown();
+}
+
+void ChunkManager::ensureWorkersStartedLocked() {
+    if (workersStarted) return;
+    workersStarted = true;
+    stopWorkers = false;
+    unsigned int hw = std::thread::hardware_concurrency();
+    unsigned int count = (hw > 2) ? std::min(hw - 1, 4u) : 2u;
+    workers.reserve(count);
+    for (unsigned int i = 0; i < count; ++i) {
+        workers.emplace_back(&ChunkManager::workerLoop, this);
+    }
+}
+
+void ChunkManager::shutdown() {
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        stopWorkers = true;
+        generationId++;
+        pendingTasks.clear();
+        readyChunks.clear();
+        pendingIDs.clear();
+        activeRequiredIDs.clear();
+    }
+    taskCV.notify_all();
+    for (auto& w : workers) {
+        if (w.joinable()) w.join();
+    }
+    workers.clear();
+    workersStarted = false;
+}
+
+void ChunkManager::workerLoop() {
+    while (true) {
+        ChunkTask task;
+        {
+            std::unique_lock<std::mutex> lock(queueMutex);
+            taskCV.wait(lock, [this]() { return stopWorkers || !pendingTasks.empty(); });
+            if (stopWorkers) break;
+
+            task = std::move(pendingTasks.back());
+            pendingTasks.pop_back();
+
+            if (task.generation != generationId || activeRequiredIDs.find(task.id) == activeRequiredIDs.end()) {
+                pendingIDs.erase(task.id);
+                continue;
+            }
+        }
+
+        processTask(task);
+    }
+}
+
+void ChunkManager::processTask(const ChunkTask& task) {
+    if (!task.dimension || !task.noise || !engine) {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        pendingIDs.erase(task.id);
+        return;
+    }
+
+    auto chunk = std::make_shared<Terrain>(task.gridX, task.gridZ, chunkSize, chunkSize, gridSpacing, heightScale);
+    chunk->noise = task.noise;
+    chunk->setDimension(task.dimension);
+
+    float chunkWorldSize = (chunkSize - 1) * gridSpacing;
+    float chunkCenterX = (task.gridX + 0.5f) * chunkWorldSize;
+    float chunkCenterZ = (task.gridZ + 0.5f) * chunkWorldSize;
+    auto biome = task.dimension->getBiomeAt(chunkCenterX, chunkCenterZ, task.noise);
+    if (!biome) {
+        biome = BiomePresets::createPlainsBiome();
+    }
+
+    chunk->generateWithBiome(biome, static_cast<int>(task.seed));
+    chunk->generateMaterials(task.noise, 0.2f);
+
+    bool foundSaved = false;
+    engine->worldManagment.loadChunkObjects(task.worldPath, task.dimension->name, task.gridX, task.gridZ, chunk->objects, foundSaved);
+    if (!foundSaved) {
+        chunk->generateStructures(task.seed, *engine);
+        chunk->dirty = false;
+    }
+
+    std::lock_guard<std::mutex> lock(queueMutex);
+    if (stopWorkers || task.generation != generationId || activeRequiredIDs.find(task.id) == activeRequiredIDs.end()) {
+        pendingIDs.erase(task.id);
+        return;
+    }
+    readyChunks.push_back(ReadyChunk{ std::move(chunk), task.generation });
 }
 
 void ChunkManager::setNoiseParams(float baseFreq, int octaves, float persistence) {
@@ -16,36 +120,50 @@ void ChunkManager::setNoiseParams(float baseFreq, int octaves, float persistence
     this->persistence = persistence;
 }
 
-void ChunkManager::clear() const {
-    thisDim->chunks.clear();
+void ChunkManager::clear() {
+    {
+        std::lock_guard<std::mutex> lock(queueMutex);
+        generationId++;
+        pendingTasks.clear();
+        readyChunks.clear();
+        pendingIDs.clear();
+        activeRequiredIDs.clear();
+    }
+    if (thisDim) {
+        thisDim->chunks.clear();
+    }
 }
 
 void ChunkManager::update(const Vector3& cameraPos, float viewDistance) {
-    if (!noise || !engine) return;
-    if (thisDim) thisDim->ensureMergedMaterialCache();
+    if (!noise || !engine || !thisDim) return;
+    thisDim->ensureMergedMaterialCache();
 
     float chunkWorldSize = (chunkSize - 1) * gridSpacing;
-    int viewDistChunks = static_cast<int>(std::ceil(viewDistance * 125 / chunkWorldSize));
+    int viewDistChunks = std::max(1, static_cast<int>(std::ceil(viewDistance * 125.0f / chunkWorldSize)));
 
     int camChunkX = static_cast<int>(std::floor(cameraPos.x / chunkWorldSize));
     int camChunkZ = static_cast<int>(std::floor(cameraPos.z / chunkWorldSize));
 
     std::unordered_set<int64_t> requiredIDs;
+    int side = viewDistChunks * 2 + 1;
+    requiredIDs.reserve(static_cast<size_t>(side * side));
     for (int z = camChunkZ - viewDistChunks; z <= camChunkZ + viewDistChunks; ++z) {
         for (int x = camChunkX - viewDistChunks; x <= camChunkX + viewDistChunks; ++x) {
             requiredIDs.insert(makeID(x, z));
         }
     }
 
+    // Unload out-of-range chunks, saving only if modified.
     for (auto it = thisDim->chunks.begin(); it != thisDim->chunks.end(); ) {
         if (requiredIDs.find(it->first) == requiredIDs.end()) {
-            for (auto& obj : it->second->objects) {
-                if (auto obj3d = std::dynamic_pointer_cast<Object3D>(obj)) {
-                    engine->currentDimension->physics->removeObject(obj3d);
-                }
-                engine->scene.workspace->removeChild(obj);
+            auto& chunk = it->second;
+            if (isChunkModified(chunk) && !engine->currentWorldPath.empty()) {
+                engine->worldManagment.saveChunk(engine->currentWorldPath, thisDim->name, chunk);
             }
-            it->second->objects.clear();
+            for (auto& obj : chunk->objects) {
+                engine->unregisterInstance(obj);
+            }
+            chunk->objects.clear();
             it = thisDim->chunks.erase(it);
         }
         else {
@@ -53,157 +171,126 @@ void ChunkManager::update(const Vector3& cameraPos, float viewDistance) {
         }
     }
 
-    for (int64_t id : requiredIDs) {
-        if (thisDim->chunks.find(id) != thisDim->chunks.end()) continue;
-        {
-            std::lock_guard<std::mutex> lock(queueMutex);
-            if (pendingIDs.find(id) != pendingIDs.end()) continue;
-            pendingIDs.insert(id);
-        }
-
-        int gridX = static_cast<int>(id >> 32);
-        int gridZ = static_cast<int>(id & 0xFFFFFFFF);
-
-        engine->createThread([this, gridX, gridZ](Engine& engine) {
-            auto loadedChunk = engine.worldManagment.loadChunk(engine.currentWorldPath, thisDim->name, noise, gridX, gridZ, thisDim->noiseParams, *this);
-            if (loadedChunk) {
-                std::lock_guard<std::mutex> lock(queueMutex);
-                float chunkCenterX = (gridX + 0.5f) * (chunkSize - 1) * gridSpacing;
-                float chunkCenterZ = (gridZ + 0.5f) * (chunkSize - 1) * gridSpacing;
-                auto biome = thisDim->getBiomeAt(chunkCenterX, chunkCenterZ, noise);
-                loadedChunk->setDimension(thisDim);
-                loadedChunk->setBiome(biome);
-                if (biome) {
-                    loadedChunk->generateWithBiome(biome, seed);
-                    if (biome->materialSet) {
-                        auto materialSetCopy = std::make_shared<MaterialSet>(*biome->materialSet);
-                        loadedChunk->setMaterialSet(materialSetCopy);
-                    }
-                }
-                loadedChunk->generateMaterials(noise, 0.2f);
-                loadedChunk->clearStructures();
-                auto objs = engine.worldManagment.getChunkObjetcs(engine.currentWorldPath, thisDim->name, loadedChunk);
-                for (auto& e : *objs) {
-                    if (auto obj3d = std::dynamic_pointer_cast<Object3D>(e)) {
-                        auto obj = engine.scene.workspace->addChild<Object3D>(obj3d->name, obj3d->type);
-                        obj->modelPath = obj3d->modelPath;
-                        obj->scale = obj3d->scale;
-                        obj->position = obj3d->position;
-                        obj->rotation = obj3d->rotation;
-                        obj->isStatic = obj3d->isStatic;
-                        obj->color[0] = obj3d->color[0]; obj->color[1] = obj3d->color[1]; obj->color[2] = obj3d->color[2];
-                        obj->modelScale = obj3d->modelScale;
-                        loadedChunk->objects.push_back(obj);
-                    } else loadedChunk->objects.push_back(e);;
-                }
-                readyChunks.push(loadedChunk);
-                delete objs;
-                return;
-            }
-
-            auto chunk = std::make_shared<Terrain>(gridX, gridZ, chunkSize, chunkSize, gridSpacing, heightScale);
-            chunk->noise = noise;
-            chunk->setDimension(thisDim);
-
-            float chunkCenterX = (gridX + 0.5f) * (chunkSize - 1) * gridSpacing;
-            float chunkCenterZ = (gridZ + 0.5f) * (chunkSize - 1) * gridSpacing;
-            auto biome = thisDim->getBiomeAt(chunkCenterX, chunkCenterZ, noise);
-
-            chunk->setBiome(biome);
-            if (biome) {
-                chunk->generateWithBiome(biome, seed);
-                if (biome->materialSet) {
-                    auto materialSetCopy = std::make_shared<MaterialSet>(*biome->materialSet);
-                    chunk->setMaterialSet(materialSetCopy);
-                }
-            }
-
-            chunk->generateMaterials(noise, 0.2f);
-            chunk->generateStructures(seed, engine);
-            std::lock_guard<std::mutex> lock(queueMutex);
-            readyChunks.push(chunk);
-            engine.worldManagment.saveChunk(engine.currentWorldPath, thisDim->name, chunk);
-        });
-    }
-
-    std::queue<std::shared_ptr<Terrain>> localReady;
+    // Cancel stale queued tasks and enqueue newly required chunks prioritized by distance to camera.
+    bool addedTasks = false;
+    uint64_t currentGen = 0;
     {
         std::lock_guard<std::mutex> lock(queueMutex);
-        std::swap(localReady, readyChunks);
+        currentGen = generationId;
+        activeRequiredIDs = requiredIDs;
+
+        pendingTasks.erase(
+            std::remove_if(pendingTasks.begin(), pendingTasks.end(), [&](const ChunkTask& t) {
+                if (t.generation != generationId || requiredIDs.find(t.id) == requiredIDs.end()) {
+                    pendingIDs.erase(t.id);
+                    return true;
+                }
+                return false;
+            }),
+            pendingTasks.end()
+        );
+
+        for (int z = camChunkZ - viewDistChunks; z <= camChunkZ + viewDistChunks; ++z) {
+            for (int x = camChunkX - viewDistChunks; x <= camChunkX + viewDistChunks; ++x) {
+                int64_t id = makeID(x, z);
+                if (thisDim->chunks.find(id) != thisDim->chunks.end()) continue;
+                if (pendingIDs.find(id) != pendingIDs.end()) continue;
+
+                pendingIDs.insert(id);
+                ChunkTask task;
+                task.id = id;
+                task.gridX = x;
+                task.gridZ = z;
+                int dx = x - camChunkX;
+                int dz = z - camChunkZ;
+                task.distSq = dx * dx + dz * dz;
+                task.generation = generationId;
+                task.seed = seed;
+                task.worldPath = engine->currentWorldPath;
+                task.dimension = thisDim;
+                task.noise = noise;
+                pendingTasks.push_back(std::move(task));
+                addedTasks = true;
+            }
+        }
+
+        if (addedTasks) {
+            for (auto& t : pendingTasks) {
+                int dx = t.gridX - camChunkX;
+                int dz = t.gridZ - camChunkZ;
+                t.distSq = dx * dx + dz * dz;
+            }
+            // Closest chunks sit at the back for O(1) pop_back.
+            std::sort(pendingTasks.begin(), pendingTasks.end(), [](const ChunkTask& a, const ChunkTask& b) {
+                return a.distSq > b.distSq;
+            });
+            ensureWorkersStartedLocked();
+        }
+    }
+    if (addedTasks) {
+        taskCV.notify_all();
     }
 
+    // Upload a bounded number of ready chunks per frame on the OpenGL thread.
     size_t processedThisFrame = 0;
-    std::queue<std::shared_ptr<Terrain>> remainingChunks;
-
-    while (!localReady.empty()) {
-        auto chunk = localReady.front();
-        localReady.pop();
-
-        if (processedThisFrame < maxChunksPerFrame) {
-            chunk->buildBuffers();
-
-            if (!chunk->getDiffuseTexture()) {
-                if (chunk->getTexturePath().empty()) chunk->setDiffuseTexture("assets/images/terrain/grass.jpg");
-                else chunk->setDiffuseTexture(chunk->getTexturePath());
+    while (processedThisFrame < maxChunksPerFrame) {
+        std::shared_ptr<Terrain> chunk;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            while (!readyChunks.empty()) {
+                ReadyChunk candidate = std::move(readyChunks.front());
+                readyChunks.pop_front();
+                if (!candidate.terrain) continue;
+                if (candidate.generation != currentGen || requiredIDs.find(candidate.terrain->id) == requiredIDs.end()) {
+                    pendingIDs.erase(candidate.terrain->id);
+                    continue;
+                }
+                chunk = std::move(candidate.terrain);
+                break;
             }
+        }
+        if (!chunk) break;
 
-            for (auto& structure : chunk->objects) {
-                if (auto obj3d = std::dynamic_pointer_cast<Object3D>(structure)) {
-                    if (obj3d->type == ObjectType::CUSTOM) {
-                        auto templateObj = engine->getModel(obj3d->modelPath);
-                        if (!templateObj) {
-                            std::cerr << "Failed to load model: " << obj3d->modelPath << "(" << obj3d->name << ")" << std::endl;
-                            continue;
-                        }
-                        obj3d->vertices = templateObj->vertices;
-                        obj3d->normals = templateObj->normals;
-                        obj3d->texCoords = templateObj->texCoords;
-                        obj3d->indices = templateObj->indices;
-                        obj3d->diffuseTexture = templateObj->diffuseTexture;
-                        obj3d->normalTexture = templateObj->normalTexture;
-                        obj3d->diffuseTexturePath = templateObj->diffuseTexturePath;
-                        obj3d->normalTexturePath = templateObj->normalTexturePath;
+        chunk->buildBuffers();
+
+        if (!chunk->getDiffuseTexture()) {
+            if (chunk->getTexturePath().empty()) {
+                if (!defaultTextureAttempted) {
+                    defaultTextureAttempted = true;
+                    auto tex = std::make_shared<Texture>();
+                    if (tex->loadFromFile("assets/images/terrain/grass.jpg", true)) {
+                        defaultTerrainTexture = std::move(tex);
                     }
-                    engine->pushObj3D(obj3d);
                 }
-                if (auto srcLight = std::dynamic_pointer_cast<SourceLight>(structure)) {
-                    auto light = engine->scene.workspace->addChild<SourceLight>(srcLight->name);
-                    light->type = srcLight->type;
-                    light->position = srcLight->position;
-                    light->direction = srcLight->direction;
-                    light->color = srcLight->color;
-                    light->constant = srcLight->constant;
-                    light->linear = srcLight->linear;
-                    light->intensity = srcLight->intensity;
-                    light->quadratic = srcLight->quadratic;
-                    light->cutOff = srcLight->cutOff;
-                    light->outerCutOff = srcLight->outerCutOff;
+                if (defaultTerrainTexture) {
+                    chunk->setDiffuseTexture(defaultTerrainTexture);
                 }
             }
-
-            thisDim->chunks[chunk->id] = chunk;
-            {
-                std::lock_guard<std::mutex> lock(queueMutex);
-                pendingIDs.erase(chunk->id);
+            else {
+                chunk->setDiffuseTexture(chunk->getTexturePath());
             }
-            processedThisFrame++;
         }
-        else {
-            remainingChunks.push(chunk);
-        }
-    }
 
-    if (!remainingChunks.empty()) {
-        std::lock_guard<std::mutex> lock(queueMutex);
-        while (!remainingChunks.empty()) {
-            readyChunks.push(remainingChunks.front());
-            remainingChunks.pop();
+        for (auto& rootInst : chunk->objects) {
+            if (!rootInst) continue;
+            engine->scene.workspace->addChild(rootInst);
+            engine->registerInstance(rootInst, false);
+            rootInst->clearHierarchyDirty(true);
         }
+        chunk->dirty = false;
+
+        thisDim->chunks[chunk->id] = chunk;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            pendingIDs.erase(chunk->id);
+        }
+        processedThisFrame++;
     }
 }
 
 std::vector<std::shared_ptr<Terrain>> ChunkManager::getVisibleChunks() const {
     std::vector<std::shared_ptr<Terrain>> result;
+    if (!thisDim) return result;
     result.reserve(thisDim->chunks.size());
     for (const auto& pair : thisDim->chunks) {
         result.push_back(pair.second);
@@ -212,6 +299,7 @@ std::vector<std::shared_ptr<Terrain>> ChunkManager::getVisibleChunks() const {
 }
 
 std::shared_ptr<Terrain> ChunkManager::getChunkAt(float worldX, float worldZ) {
+    if (!thisDim) return nullptr;
     float chunkWorldSize = (chunkSize - 1) * gridSpacing;
     int gridX = static_cast<int>(std::floor(worldX / chunkWorldSize));
     int gridZ = static_cast<int>(std::floor(worldZ / chunkWorldSize));
@@ -224,44 +312,44 @@ std::shared_ptr<Terrain> ChunkManager::getChunkAt(float worldX, float worldZ) {
 }
 
 float ChunkManager::getHeightAt(float worldX, float worldZ) const {
-    if (!thisDim) return 0.0f;
+    if (!thisDim || thisDim->chunks.empty()) return 0.0f;
 
-    for (auto& [id, chunk] : thisDim->chunks) {
-        if (chunk->containsPoint(worldX, worldZ)) {
-            return chunk->getHeightAt(worldX, worldZ);
-        }
+    float chunkWorldSize = (chunkSize - 1) * gridSpacing;
+    int gridX = static_cast<int>(std::floor(worldX / chunkWorldSize));
+    int gridZ = static_cast<int>(std::floor(worldZ / chunkWorldSize));
+    auto direct = thisDim->chunks.find(makeID(gridX, gridZ));
+    if (direct != thisDim->chunks.end() && direct->second) {
+        return direct->second->getHeightAt(worldX, worldZ);
     }
 
     float minDist = FLT_MAX;
     std::shared_ptr<Terrain> closestChunk = nullptr;
-
-    for (auto& [id, chunk] : thisDim->chunks) {
+    for (const auto& [id, chunk] : thisDim->chunks) {
         float centerX = chunk->m_originX + (chunk->getWidth() - 1) * chunk->getGridSpacing() * 0.5f;
         float centerZ = chunk->m_originZ + (chunk->getDepth() - 1) * chunk->getGridSpacing() * 0.5f;
-        float dist = (worldX - centerX) * (worldX - centerX) + (worldZ - centerZ) * (worldZ - centerZ);
+        float dx = worldX - centerX;
+        float dz = worldZ - centerZ;
+        float dist = dx * dx + dz * dz;
         if (dist < minDist) {
             minDist = dist;
             closestChunk = chunk;
         }
     }
 
-    if (closestChunk) {
-        return closestChunk->getHeightAt(worldX, worldZ);
-    }
-
-    return 0.0f;
+    return closestChunk ? closestChunk->getHeightAt(worldX, worldZ) : 0.0f;
 }
 
 void ChunkManager::getWorldBounds(Vector3& worldMin, Vector3& worldMax) const {
-    if (thisDim->chunks.empty()) {
+    if (!thisDim || thisDim->chunks.empty()) {
         worldMin = Vector3(-100, -100, -100);
         worldMax = Vector3(100, 100, 100);
         return;
     }
-    worldMin = Vector3(INFINITY, INFINITY, INFINITY);
-    worldMax = Vector3(-INFINITY, -INFINITY, -INFINITY);
+    worldMin = Vector3(FLT_MAX, FLT_MAX, FLT_MAX);
+    worldMax = Vector3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
     for (const auto& pair : thisDim->chunks) {
         const auto& chunk = pair.second;
+        if (!chunk) continue;
         Vector3 chunkMin, chunkMax;
         chunk->getWorldBounds(chunkMin, chunkMax);
         worldMin.x = std::min(worldMin.x, chunkMin.x);

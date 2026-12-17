@@ -1,4 +1,4 @@
-﻿#include "terrain.hpp"
+#include "terrain.hpp"
 #include "dimensionManager.hpp"
 #include "biome.hpp"
 #include "engine.hpp"
@@ -87,8 +87,8 @@ Terrain::Terrain(int gridX, int gridZ, int width, int depth, float gridSpacing, 
 }
 
 Terrain::~Terrain() {
-    glDeleteVertexArrays(1, &VAO);
-    glDeleteBuffers(1, &VBO);
+    if (VAO) glDeleteVertexArrays(1, &VAO);
+    if (VBO) glDeleteBuffers(1, &VBO);
 }
 
 float Terrain::calculateBiomeHeight(float worldX, float worldZ, std::shared_ptr<Biome> biome) const {
@@ -334,10 +334,11 @@ void Terrain::computeNormalsWithNeighbors(std::shared_ptr<Terrain> leftNeighbor,
 }
 
 void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFreq) {
-    std::unordered_map<std::string, int> materialKeyToIndex;
+    (void)baseFreq;
+    const std::unordered_map<std::string, int>* materialKeyToIndex = nullptr;
     if (dimension && dimension->mergedMaterialSet) {
         m_materialSet = dimension->mergedMaterialSet;
-        materialKeyToIndex = dimension->mergedMaterialIndexMap;
+        materialKeyToIndex = &dimension->mergedMaterialIndexMap;
     }
 
     if (!m_materialSet) {
@@ -347,83 +348,98 @@ void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFr
             return;
     }
 
-    static std::unordered_map<int, std::string> matToBiome;
-    if (matToBiome.empty() && dimension) {
-        for (const auto& [key, idx] : materialKeyToIndex) {
-            size_t pos = key.find('|');
-            if (pos != std::string::npos) {
-                std::string biomeName = key.substr(0, pos);
-                matToBiome[idx] = biomeName;
+    // Precompute local->global material index mapping per biome to avoid per-vertex map/string allocations.
+    struct BiomeMatLookup {
+        const Biome* biome = nullptr;
+        bool isPlains = false;
+        bool isMountains = false;
+        std::vector<int> globalIndices;
+    };
+
+    std::vector<BiomeMatLookup> lookups;
+    if (dimension && materialKeyToIndex) {
+        lookups.reserve(dimension->biomes.size());
+        for (const auto& b : dimension->biomes) {
+            BiomeMatLookup entry;
+            entry.biome = b.get();
+            if (b && b->materialSet) {
+                entry.isPlains = (b->name == "plains");
+                entry.isMountains = (b->name == "mountains");
+                entry.globalIndices.resize(b->materialSet->materials.size(), -1);
+                for (size_t i = 0; i < b->materialSet->materials.size(); ++i) {
+                    const auto& matPtr = b->materialSet->materials[i];
+                    std::string key = b->name + "|" + matPtr->name + "|" + matPtr->texturePath;
+                    auto it = materialKeyToIndex->find(key);
+                    if (it != materialKeyToIndex->end()) {
+                        entry.globalIndices[i] = it->second;
+                    }
+                }
             }
+            lookups.push_back(std::move(entry));
         }
     }
 
     float worldOriginX = gridX * (m_width - 1) * m_gridSpacing;
     float worldOriginZ = gridZ * (m_depth - 1) * m_gridSpacing;
 
+    std::vector<BiomeBlend> biomes;
     for (int z = 0; z < m_depth; ++z) {
+        float worldZ = worldOriginZ + z * m_gridSpacing;
         for (int x = 0; x < m_width; ++x) {
             int idx = z * m_width + x;
             float worldX = worldOriginX + x * m_gridSpacing;
-            float worldZ = worldOriginZ + z * m_gridSpacing;
             float height = m_heights[idx];
-            std::vector<BiomeBlend> biomes;
+
             if (dimension) {
                 biomes = dimension->getBiomesAt(worldX, worldZ, noise, 12.0f);
             }
             else {
+                biomes.clear();
                 biomes.push_back({ m_biome, 1.0f });
             }
 
-            std::map<std::string, float> biomeWeights;
-            std::map<std::string, int> biomeMaterial;
+            int plainsMat = -1, mountainsMat = -1;
+            float plainsWeight = 0.0f, mountainsWeight = 0.0f;
             float totalWeight = 0.0f;
 
             for (const auto& [biome, weight] : biomes) {
-                if (!biome || !biome->materialSet)
-                    continue;
+                if (!biome || !biome->materialSet) continue;
+
+                const BiomeMatLookup* lookup = nullptr;
+                for (const auto& candidate : lookups) {
+                    if (candidate.biome == biome.get()) {
+                        lookup = &candidate;
+                        break;
+                    }
+                }
+                if (!lookup) continue;
 
                 int localMatIdx = biome->materialSet->getMaterialIndexAtHeight(height);
-                if (localMatIdx < 0 || localMatIdx >= (int)biome->materialSet->materials.size())
-                    continue;
+                if (localMatIdx < 0 || localMatIdx >= static_cast<int>(lookup->globalIndices.size())) continue;
+                int globalIdx = lookup->globalIndices[localMatIdx];
+                if (globalIdx < 0) continue;
 
-                auto& matPtr = biome->materialSet->materials[localMatIdx];
-                std::string key = biome->name + "|" + matPtr->name + "|" + matPtr->texturePath;
-                auto it = materialKeyToIndex.find(key);
-                if (it == materialKeyToIndex.end())
-                    continue;
-
-                int globalIdx = it->second;
-                biomeWeights[biome->name] += weight;
-                biomeMaterial[biome->name] = globalIdx;
+                if (lookup->isPlains) {
+                    plainsMat = globalIdx;
+                    plainsWeight += weight;
+                }
+                else if (lookup->isMountains) {
+                    mountainsMat = globalIdx;
+                    mountainsWeight += weight;
+                }
+                else if (plainsMat == -1) {
+                    plainsMat = globalIdx;
+                    plainsWeight += weight;
+                }
                 totalWeight += weight;
             }
 
             if (totalWeight <= 0.0f) {
-                m_materialWeights[idx].matBL = 0.0f;
-                m_materialWeights[idx].matBR = 0.0f;
-                m_materialWeights[idx].matTL = 0.0f;
-                m_materialWeights[idx].matTR = 0.0f;
+                m_materialWeights[idx] = { 0.0f, 0.0f, 0.0f, 0.0f };
                 continue;
             }
 
-            for (auto& [name, w] : biomeWeights)
-                w /= totalWeight;
-
-            int plainsMat = -1, mountainsMat = -1;
-            float plainsWeight = 0.0f, mountainsWeight = 0.0f;
-
-            auto itPlains = biomeMaterial.find("plains");
-            if (itPlains != biomeMaterial.end()) {
-                plainsMat = itPlains->second;
-                plainsWeight = biomeWeights["plains"];
-            }
-            auto itMountains = biomeMaterial.find("mountains");
-            if (itMountains != biomeMaterial.end()) {
-                mountainsMat = itMountains->second;
-                mountainsWeight = biomeWeights["mountains"];
-            }
-
+            mountainsWeight /= totalWeight;
             if (plainsMat == -1) plainsMat = mountainsMat;
             if (mountainsMat == -1) mountainsMat = plainsMat;
             if (plainsMat == -1) plainsMat = 0;
@@ -535,15 +551,21 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
 }
 
 void Terrain::generateStructures(unsigned int seed, Engine& engine) {
+    (void)engine;
     clearStructures();
 
-    if (!m_biome || m_biome->structures.empty()) return;
+    if (!m_biome || m_biome->structures.empty() || !noise) return;
 
-    std::mt19937 rng(seed ^ (gridX * 73856093) ^ (gridZ * 19349663));
+    uint32_t chunkSeed = static_cast<uint32_t>(seed)
+        ^ (static_cast<uint32_t>(gridX) * 73856093u)
+        ^ (static_cast<uint32_t>(gridZ) * 19349663u);
+    std::mt19937 rng(chunkSeed);
     std::uniform_real_distribution<float> dist01(0.0f, 1.0f);
 
+    std::vector<Vector3> placedPositions;
     for (const auto& structDef : m_biome->structures) {
-        float spacing = structDef.spacing;
+        float spacing = std::max(structDef.spacing, 0.5f);
+        float minDistSq = (spacing * 0.6f) * (spacing * 0.6f);
         int stepsX = static_cast<int>((m_width - 1) * m_gridSpacing / spacing);
         int stepsZ = static_cast<int>((m_depth - 1) * m_gridSpacing / spacing);
 
@@ -558,8 +580,8 @@ void Terrain::generateStructures(unsigned int seed, Engine& engine) {
                 float localX = (ix + 0.5f) * spacing + offsetX;
                 float localZ = (iz + 0.5f) * spacing + offsetZ;
 
-                if (localX < 0 || localX >(m_width - 1) * m_gridSpacing) continue;
-                if (localZ < 0 || localZ >(m_depth - 1) * m_gridSpacing) continue;
+                if (localX < 0 || localX > (m_width - 1) * m_gridSpacing) continue;
+                if (localZ < 0 || localZ > (m_depth - 1) * m_gridSpacing) continue;
 
                 float worldX = m_originX + localX;
                 float worldZ = m_originZ + localZ;
@@ -567,10 +589,11 @@ void Terrain::generateStructures(unsigned int seed, Engine& engine) {
 
                 if (height < structDef.minHeight || height > structDef.maxHeight) continue;
 
-                float slope = 0.0f;
                 float hx = getHeightAt(worldX + 1.0f, worldZ);
                 float hz = getHeightAt(worldX, worldZ + 1.0f);
-                slope = atan(sqrt(pow(hx - height, 2.0f) + pow(hz - height, 2.0f))) * 180.0f / 3.14159f;
+                float dhx = hx - height;
+                float dhz = hz - height;
+                float slope = std::atan(std::sqrt(dhx * dhx + dhz * dhz)) * 180.0f / 3.14159f;
 
                 if (slope < structDef.minSlope || slope > structDef.maxSlope) continue;
 
@@ -578,28 +601,26 @@ void Terrain::generateStructures(unsigned int seed, Engine& engine) {
                 float prob = structDef.probability * structDef.density * noiseVal;
 
                 bool tooClose = false;
-                for (const auto& existing : structures) {
-                    float dx = existing->position.x - worldX;
-                    float dz = existing->position.z - worldZ;
-                    float dist = sqrt(dx * dx + dz * dz);
-                    if (dist < spacing * 0.6f) {
+                for (const auto& existingPos : placedPositions) {
+                    float dx = existingPos.x - worldX;
+                    float dz = existingPos.z - worldZ;
+                    if (dx * dx + dz * dz < minDistSq) {
                         tooClose = true;
                         break;
                     }
                 }
 
                 if (!tooClose && dist01(rng) < prob) {
-                    auto obj = engine.scene.workspace->addChild<Object3D>(structDef.name, ObjectType::CUSTOM);
+                    auto obj = std::make_shared<Object3D>(structDef.name, ObjectType::CUSTOM);
                     obj->modelPath = structDef.modelPath;
-                    obj->name = structDef.name;
                     obj->scale = structDef.scale;
                     obj->modelScale = structDef.modelScale;
                     obj->position = Vector3(worldX, height + structDef.scale.y * 0.5f - 0.25f, worldZ) + structDef.positionOffset;
-                    obj->rotation.y = dist01(rng) * 2 * 3.14159f;
+                    obj->rotation.y = dist01(rng) * 2.0f * 3.14159f;
                     obj->isStatic = true;
-                    obj->type = ObjectType::CUSTOM;
                     obj->color[0] = 1.0f; obj->color[1] = 1.0f; obj->color[2] = 1.0f;
-                    objects.push_back(obj);
+                    placedPositions.push_back(obj->position);
+                    objects.push_back(std::move(obj));
                 }
             }
         }
@@ -724,7 +745,7 @@ if (m_heights.empty() || m_normals.empty()) return;
     };
 
     std::vector<Vertex> vertices;
-    std::vector<unsigned int> indices;
+    vertices.reserve(static_cast<size_t>(m_width - 1) * static_cast<size_t>(m_depth - 1) * 6);
     
     for (int z = 0; z < m_depth - 1; ++z) {
         for (int x = 0; x < m_width - 1; ++x) {
@@ -821,8 +842,10 @@ if (m_heights.empty() || m_normals.empty()) return;
         }
     }
     
-    indexCount = vertices.size();
-    
+    indexCount = static_cast<unsigned int>(vertices.size());
+
+    if (VAO) glDeleteVertexArrays(1, &VAO);
+    if (VBO) glDeleteBuffers(1, &VBO);
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
     
@@ -858,6 +881,7 @@ if (m_heights.empty() || m_normals.empty()) return;
 }
 
 void Terrain::draw() const {
+    if (!VAO || indexCount == 0) return;
     glBindVertexArray(VAO);
     glDrawArrays(GL_TRIANGLES, 0, indexCount);
     glBindVertexArray(0);

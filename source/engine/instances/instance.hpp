@@ -4,9 +4,11 @@
 #include "vector3.hpp"
 #include "SFML/Window.hpp"
 #include "SFML/Graphics.hpp"
-#include "memory"
-#include "functional"
-#include "algorithm"
+#include <memory>
+#include <functional>
+#include <algorithm>
+#include <type_traits>
+#include <utility>
 
 class Renderer;
 class Engine;
@@ -20,6 +22,7 @@ public:
     std::weak_ptr<Instance> parent;
     std::vector<std::shared_ptr<Instance>> children;
     bool visible = true;
+    bool hierarchyDirty = false;
 
     Instance(const std::string& name = "Instance", const std::string& className = "Instance");
     virtual ~Instance() = default;
@@ -28,10 +31,18 @@ public:
     std::shared_ptr<T> addChild(Args&&... args) {
         static_assert(std::is_base_of<Instance, T>::value, "T must be derived from Instance");
         auto child = std::make_shared<T>(std::forward<Args>(args)...);
-        child->parent = shared_from_this();
-        children.push_back(child);
+        addChild(std::static_pointer_cast<Instance>(child));
         return child;
     }
+
+    bool addChild(const std::shared_ptr<Instance>& child);
+    bool setParent(const std::shared_ptr<Instance>& newParent);
+    void detachFromParent();
+
+    std::shared_ptr<Instance> getParent() const { return parent.lock(); }
+    std::shared_ptr<Instance> getRoot();
+    bool isDescendantOf(const std::shared_ptr<Instance>& ancestor) const;
+
     bool isVisible() const {
         if (!visible) return false;
         auto p = parent.lock();
@@ -39,12 +50,18 @@ public:
         return true;
     }
 
-    std::shared_ptr<Instance> findChild(const std::string& name);
-    std::vector<std::shared_ptr<Instance>> findAll();
-    std::vector<std::shared_ptr<Instance>> findAll(const std::string& name);
-    std::vector<std::shared_ptr<Instance>> findAllByTag(const std::string& tag) const;
+    void markHierarchyDirty();
+    void clearHierarchyDirty(bool recursive = true);
+
+    void forEachDescendant(const std::function<void(const std::shared_ptr<Instance>&)>& fn, bool includeSelf = false);
+    std::shared_ptr<Instance> findChild(const std::string& name, bool recursive = true) const;
+    std::vector<std::shared_ptr<Instance>> findAll(bool recursive = false) const;
+    std::vector<std::shared_ptr<Instance>> findAll(const std::string& name, bool recursive = false) const;
+    std::vector<std::shared_ptr<Instance>> findAllByTag(const std::string& tag, bool recursive = false) const;
+    std::vector<std::shared_ptr<Instance>> getDescendants() const { return findAll(true); }
     void removeAll();
-    void removeChild(std::shared_ptr<Instance> child);
+    bool removeChild(std::shared_ptr<Instance> child, bool recursive = false);
+
     void addTag(const std::string& t);
     void removeTag(const std::string& t);
     bool hasTag(const std::string& t) const;

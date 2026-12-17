@@ -9,6 +9,7 @@
 #include "functional"
 #include "thread"
 #include "map"
+#include <memory>
 
 #ifdef _WIN32
 	#include "windows.h"
@@ -63,13 +64,15 @@ private:
 	float deltaTime;
 	int currentSeed = 12345;
 	std::unordered_map<std::string, std::shared_ptr<Object3D>> modelCache;
-
+	std::unique_ptr<ChunkManager> ownedChunkManager;
+	std::unique_ptr<Physics> ownedPhysics;
 
 	// private funtioncs:
 
 	void initVariables();
 	void initWindow();
 	void initOpenGL() const;
+	void prepareObject3D(std::shared_ptr<Object3D> obj);
 public:
 	Engine();
 	~Engine();
@@ -104,7 +107,9 @@ public:
 	void setMouseCursorGrabbed(bool value);
 	void setMouseUnlocked(bool value);
 	void setMouseCursorVisible(bool value); 
-	void pushObj3D(std::shared_ptr<Object3D> obj);
+	void registerInstance(std::shared_ptr<Instance> instance, bool save = true);
+	void unregisterInstance(std::shared_ptr<Instance> instance);
+	void pushObj3D(std::shared_ptr<Object3D> obj, bool save = true);
 	void renderHierarchy();
 	bool loadWorld(const std::string& filename);
 	void clearWorld();

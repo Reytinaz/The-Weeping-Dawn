@@ -1,18 +1,18 @@
 #ifndef VECTOR4_HPP
 #define VECTOR4_HPP
 
-#include "matrix4.hpp"  // для умножения матрицы на вектор
+#include "matrix4.hpp"  // пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ
 #include <cmath>
 
 struct Vector4 {
     float x, y, z, w;
 
-    // Конструкторы
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     Vector4();
     Vector4(float x, float y, float z, float w = 1.0f);
     Vector4(const Vector3& v, float w = 1.0f);
 
-    // Арифметические операторы (inline для производительности)
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (inline пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ)
     Vector4 operator+(const Vector4& other) const;
     Vector4 operator-(const Vector4& other) const;
     Vector4 operator*(float scalar) const;
@@ -23,22 +23,22 @@ struct Vector4 {
     Vector4& operator*=(float scalar);
     Vector4& operator/=(float scalar);
 
-    // Длина и нормализация (реализация в .cpp)
+    // пїЅпїЅпїЅпїЅпїЅ пїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ .cpp)
     float length() const;
     Vector4 normalized() const;
 
-    // Скалярное произведение
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     float dot(const Vector4& other) const;
 
-    // Преобразование в Vector3
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅ Vector3
     Vector3 toVector3() const;
 
-    // Доступ по индексу
+    // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     float& operator[](int index);
     const float& operator[](int index) const;
 };
 
-// Умножение матрицы на вектор (оставляем inline, так как это просто формула)
+// пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ (пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ inline, пїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ)
 inline Vector4 operator*(const Matrix4& m, const Vector4& v) {
     const float* d = m.ptr();
     return Vector4(

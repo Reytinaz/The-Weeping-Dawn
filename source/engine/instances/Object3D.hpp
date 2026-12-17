@@ -7,7 +7,7 @@
 
 enum class ObjectType { CUBE, SPHERE, PYRAMID, CYLINDER, PLANE, CUSTOM };
 
-class Object3D : public Instance, public std::enable_shared_from_this<Object3D> {
+class Object3D : public Instance {
 public:
     ObjectType type;
 
@@ -18,13 +18,13 @@ public:
     Vector3 angularVelocity;
 
     float mass;
-    float restitution;  // упругость
-    float friction;      // трение
+    float restitution;
+    float friction;
     bool isStatic;
     bool useGravity;
     bool canRaycast;
 
-    std::shared_ptr<Texture> diffuseTexture; 
+    std::shared_ptr<Texture> diffuseTexture;
     std::shared_ptr<Texture> normalTexture;
     std::string diffuseTexturePath;
     std::string normalTexturePath;
@@ -48,7 +48,11 @@ public:
     void move(const Vector3& delta) { position = position + delta; }
     void rotate(const Vector3& delta) { rotation = rotation + delta; }
 
+    Matrix4 getLocalTransform() const;
+    Matrix4 getWorldTransform() const;
     Matrix4 getTransform() const;
+    Vector3 getWorldPosition() const;
+    Vector3 getWorldScale() const;
 
     bool initOpenGL();
     void render() const;
@@ -67,10 +71,10 @@ public:
     void generatePyramidGeometry();
     void generateCylinderGeometry(int segments = 16);
 
-    std::vector<Vector3> vertices;       
-    std::vector<Vector3> normals;         
-    std::vector<Vector2> texCoords;      
-    std::vector<unsigned int> indices; 
+    std::vector<Vector3> vertices;
+    std::vector<Vector3> normals;
+    std::vector<Vector2> texCoords;
+    std::vector<unsigned int> indices;
 
     Vector3 minBound;
     Vector3 maxBound;

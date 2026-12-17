@@ -1,4 +1,4 @@
-﻿#include "targetArch.hpp"
+#include "targetArch.hpp"
 #include "engine.hpp"
 #include "glad.h"
 #include "sstream"
@@ -204,9 +204,31 @@ Engine::Engine() {
 }
 
 Engine::~Engine() {
+	if (ownedChunkManager) {
+		ownedChunkManager->shutdown();
+	}
+	worldManagment.flushPendingSaves();
 	for (auto& t : threads) {
 		if (t.joinable()) t.join();
 	}
+	if (scene.workspace) {
+		scene.workspace->removeAll();
+	}
+	if (scene.interface) {
+		scene.interface->removeAll();
+	}
+	character.reset();
+	if (currentDimension) {
+		currentDimension->chunkManager = nullptr;
+		currentDimension->physics = nullptr;
+	}
+	dimensions.clear();
+	currentDimension.reset();
+	ownedChunkManager.reset();
+	ownedPhysics.reset();
+	modelCache.clear();
+	delete renderer;
+	renderer = nullptr;
 	#ifdef _WIN32
 		if (window) {
 			HWND hwnd = window->getNativeHandle();
@@ -216,7 +238,7 @@ Engine::~Engine() {
 	#else
 		delete window;
 	#endif
-	delete renderer;
+	window = nullptr;
 }
 
 void Engine::update() {
@@ -350,22 +372,23 @@ void Engine::logic() {
 		if (event->is<sf::Event::MouseButtonReleased>()) {
 			sf::Vector2f mousePos = window->mapPixelToCoords(sf::Mouse::getPosition(*window));
 			std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
+				if (!node) return;
 				if (auto btn = std::dynamic_pointer_cast<Button>(node)) {
 					if (btn->isVisible() && btn->contains(mousePos, *window)) {
 						btn->onClick(*this, btn);
 					}
 				}
-				if (!node->children.empty()) {
-					for (auto& child : node->children) {
-						if (child) {
-							traverse(child);
-						}
+				auto childrenCopy = node->children;
+				for (auto& child : childrenCopy) {
+					if (child) {
+						traverse(child);
 					}
 				}
 			};
 			traverse(scene.interface);
 		}
 		std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
+			if (!node) return;
 			if (auto btn = std::dynamic_pointer_cast<Button>(node)) {
 				if (btn->isVisible() && btn->contains(sf::Vector2f(static_cast<float>(mousePos.x), static_cast<float>(mousePos.y)), *window)) {
 					if (sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
@@ -379,7 +402,8 @@ void Engine::logic() {
 					btn->shape->setFillColor(btn->normalColor);
 				}
 			}
-			for (auto& child : node->children) traverse(child);
+			auto childrenCopy = node->children;
+			for (auto& child : childrenCopy) traverse(child);
 		};
 		traverse(scene.interface);
 		/*
@@ -481,70 +505,173 @@ void Engine::spawnCharacter() {
 	}
 }
 
+static bool tryGetInstanceWorldPos(const std::shared_ptr<Instance>& inst, Vector3& outPos) {
+	if (!inst) return false;
+	if (auto obj3d = std::dynamic_pointer_cast<Object3D>(inst)) {
+		outPos = obj3d->getWorldPosition();
+		return true;
+	}
+	if (auto srcLight = std::dynamic_pointer_cast<SourceLight>(inst)) {
+		outPos = srcLight->getWorldPosition();
+		return true;
+	}
+	for (const auto& child : inst->children) {
+		if (tryGetInstanceWorldPos(child, outPos)) return true;
+	}
+	return false;
+}
+
 void Engine::saveToChunk(std::shared_ptr<Instance> obj) {
-	if (currentDimension->chunkManager) {
-		if (auto obj3d = std::dynamic_pointer_cast<Object3D>(obj)) {
-			auto chunk = currentDimension->chunkManager->getChunkAt(obj3d->position.x, obj3d->position.z);
-			if (chunk) {
-				chunk->objects.push_back(obj);
-				worldManagment.saveChunk(currentWorldPath, currentDimension->name, chunk);
-			}
-		}
-		if (auto srcLight = std::dynamic_pointer_cast<SourceLight>(obj)) {
-			auto chunk = currentDimension->chunkManager->getChunkAt(srcLight->position.x, srcLight->position.z);
-			if (chunk) {
-				chunk->objects.push_back(obj);
-				worldManagment.saveChunk(currentWorldPath, currentDimension->name, chunk);
-			}
-		}
+	if (!obj || !currentDimension || !currentDimension->chunkManager) return;
+	if (scene.interface && obj->isDescendantOf(scene.interface)) return;
+
+	std::shared_ptr<Instance> rootObj = obj;
+	while (auto p = rootObj->getParent()) {
+		if (p == scene.workspace || p == scene.root) break;
+		rootObj = p;
+	}
+	if (std::dynamic_pointer_cast<Character>(rootObj)) return;
+
+	Vector3 pos(0.0f, 0.0f, 0.0f);
+	if (!tryGetInstanceWorldPos(rootObj, pos)) return;
+
+	auto chunk = currentDimension->chunkManager->getChunkAt(pos.x, pos.z);
+	if (!chunk) return;
+
+	if (std::find(chunk->objects.begin(), chunk->objects.end(), rootObj) == chunk->objects.end()) {
+		chunk->objects.push_back(rootObj);
+	}
+	chunk->dirty = true;
+	if (!currentWorldPath.empty()) {
+		worldManagment.saveChunk(currentWorldPath, currentDimension->name, chunk);
 	}
 }
 
-void Engine::pushObj3D(std::shared_ptr<Object3D> obj) {
-	obj->setupBuffers();
-	obj->initOpenGL();
-	if (currentDimension) {
+void Engine::prepareObject3D(std::shared_ptr<Object3D> obj) {
+	if (!obj) return;
+
+	if (obj->type == ObjectType::CUSTOM && obj->vertices.empty() && !obj->modelPath.empty()) {
+		auto templateObj = getModel(obj->modelPath);
+		if (!templateObj) {
+			return;
+		}
+		obj->vertices = templateObj->vertices;
+		obj->normals = templateObj->normals;
+		obj->texCoords = templateObj->texCoords;
+		obj->indices = templateObj->indices;
+		obj->minBound = templateObj->minBound;
+		obj->maxBound = templateObj->maxBound;
+		if (!obj->diffuseTexture && templateObj->diffuseTexture) {
+			obj->diffuseTexture = templateObj->diffuseTexture;
+		}
+		if (!obj->normalTexture && templateObj->normalTexture) {
+			obj->normalTexture = templateObj->normalTexture;
+		}
+	}
+
+	if (!obj->diffuseTexture && !obj->diffuseTexturePath.empty()) {
+		obj->setDiffuseTexture(obj->diffuseTexturePath);
+	}
+	if (!obj->normalTexture && !obj->normalTexturePath.empty()) {
+		obj->setNormalTexture(obj->normalTexturePath);
+	}
+
+	if (!obj->initialized) {
+		if (!obj->vertices.empty()) {
+			bool hasCustomScale = std::abs(obj->modelScale.x - 1.0f) > 1e-5f ||
+				std::abs(obj->modelScale.y - 1.0f) > 1e-5f ||
+				std::abs(obj->modelScale.z - 1.0f) > 1e-5f;
+			if (hasCustomScale) {
+				obj->applyModelScale();
+			}
+			else {
+				obj->computeBounds();
+				obj->setupBuffers();
+			}
+		}
+		else {
+			obj->initOpenGL();
+		}
+	}
+
+	if (currentDimension && currentDimension->physics) {
 		currentDimension->physics->addObject(obj);
-		auto ch = std::dynamic_pointer_cast<Character>(obj);
-		if (ch) {
+		if (auto ch = std::dynamic_pointer_cast<Character>(obj)) {
 			ch->physics = currentDimension->physics;
 			ch->chunkManager = currentDimension->chunkManager;
 		}
-		if (!ch) {
-			saveToChunk(obj);
-		}
 	}
-	obj->applyModelScale();
+}
+
+void Engine::registerInstance(std::shared_ptr<Instance> instance, bool save) {
+	if (!instance) return;
+	instance->forEachDescendant([this](const std::shared_ptr<Instance>& node) {
+		if (auto obj = std::dynamic_pointer_cast<Object3D>(node)) {
+			prepareObject3D(obj);
+		}
+	}, true);
+	if (save) {
+		saveToChunk(instance);
+	}
+}
+
+void Engine::unregisterInstance(std::shared_ptr<Instance> instance) {
+	if (!instance) return;
+	instance->forEachDescendant([this](const std::shared_ptr<Instance>& node) {
+		if (auto obj = std::dynamic_pointer_cast<Object3D>(node)) {
+			if (currentDimension && currentDimension->physics) {
+				currentDimension->physics->removeObject(obj);
+			}
+		}
+	}, true);
+	instance->detachFromParent();
+}
+
+void Engine::pushObj3D(std::shared_ptr<Object3D> obj, bool save) {
+	registerInstance(obj, save);
 }
 
 void Engine::renderHierarchy() {
-	float startX = 1700.0f;
+	if (!window) return;
+	const sf::Vector2u winSize = window->getSize();
+	const float panelWidth = 260.0f;
+	const float startX = std::max(10.0f, static_cast<float>(winSize.x) - panelWidth + 10.0f);
 	float startY = 10.0f;
 	const float lineHeight = 22.0f;
-	const float indent = 20.0f;
+	const float indent = 16.0f;
 
-	auto font = loadFont("assets/fonts/tuffy.ttf");
-	auto backgrounnd = sf::RectangleShape(sf::Vector2f(250.0f, (float)(this->vidMode.size.y)));
+	static sf::Font font;
+	static bool fontAttempted = false;
+	static bool fontLoaded = false;
+	if (!fontAttempted) {
+		fontAttempted = true;
+		fontLoaded = font.openFromFile("assets/fonts/tuffy.ttf");
+	}
+
+	sf::RectangleShape background(sf::Vector2f(panelWidth, static_cast<float>(winSize.y)));
+	background.setFillColor(sf::Color(240, 240, 240, 210));
+	background.setPosition(sf::Vector2f(startX - 10.0f, 0.0f));
+	window->draw(background);
+
+	if (!fontLoaded) return;
+
 	sf::Text title(font, L"Hierarchy", 20);
 	title.setFillColor(sf::Color::Yellow);
 	title.setPosition(sf::Vector2f(startX, startY));
 	title.setOutlineThickness(1.f);
-	backgrounnd.setPosition(sf::Vector2f(startX - 10.0f, 0));
 	window->draw(title);
-	window->draw(backgrounnd);
-	startY += lineHeight + 5;
+	startY += lineHeight + 5.0f;
 
 	std::function<void(std::shared_ptr<Instance>, int depth)> drawNode =
 		[&](std::shared_ptr<Instance> node, int depth) {
+		if (!node || startY > static_cast<float>(winSize.y)) return;
 		std::stringstream ss;
-
-		for (int i = 0; i < depth; ++i) ss << "  ";
-		ss << ("[ ] ") << node->name
+		ss << (node->children.empty() ? "  " : "> ") << node->name
 			<< " (" << node->className << ")";
 
 		sf::Text text(font, ss.str(), 18);
 		text.setFillColor(sf::Color(50, 50, 50));
-		text.setPosition(sf::Vector2f(startX, startY));
+		text.setPosition(sf::Vector2f(startX + depth * indent, startY));
 		startY += lineHeight;
 		window->draw(text);
 
@@ -563,11 +690,16 @@ void Engine::loadDimension(const std::string& name, unsigned int seed, std::shar
 		return;
 	}
 	clearWorld();
+	if (currentDimension) {
+		currentDimension->chunkManager = nullptr;
+		currentDimension->physics = nullptr;
+	}
 
 	auto& dimension = it->second;
 
+	ownedPhysics = std::make_unique<Physics>();
 	dimension->chunkManager = &cm;
-	dimension->physics = new Physics;
+	dimension->physics = ownedPhysics.get();
 	dimension->skybox = std::make_shared<Skybox>();
 	dimension->skybox->thisDim = dimension;
 
@@ -590,29 +722,31 @@ void Engine::loadDimension(const std::string& name, unsigned int seed, std::shar
 	renderer->setChunkManager(dimension->chunkManager);
 	renderer->setCurrentDimension(&*dimension);
 	currentDimension = dimension;
-	/*
-	auto sunlight = scene.workspace->addChild<SourceLight>("Sunlight");
-	sunlight->type = dimension->sunlight->type;
-	sunlight->color = dimension->sunlight->color;
-	sunlight->enabled = dimension->sunlight->enabled;
-	sunlight->position = dimension->sunlight->position;
-	sunlight->direction = dimension->sunlight->direction;
-	sunlight->intensity = dimension->sunlight->intensity;
-	sunlight->constant = dimension->sunlight->constant;
-	sunlight->linear = dimension->sunlight->linear;
-	sunlight->cutOff = dimension->sunlight->cutOff;
-	sunlight->outerCutOff = dimension->sunlight->outerCutOff;
-	sunlight->quadratic = dimension->sunlight->quadratic;
-	dimension->sunlight = sunlight;
-	*/
 }
 
 bool Engine::loadWorld(const std::string& filename) {
+	worldManagment.flushPendingSaves();
+	clearWorld();
+	if (ownedChunkManager) {
+		ownedChunkManager->shutdown();
+	}
+	if (currentDimension) {
+		currentDimension->chunkManager = nullptr;
+		currentDimension->physics = nullptr;
+	}
+	currentDimension.reset();
+	if (renderer) {
+		renderer->setChunkManager(nullptr);
+		renderer->setCurrentDimension(nullptr);
+	}
+	ownedChunkManager.reset();
+	ownedPhysics.reset();
 	dimensions.clear();
+	worldManagment.clearCache();
 
 	int seed = worldManagment.getWorldSeed(filename);
 	auto perlinNoise = std::make_shared<PerlinNoise>(seed);
-	auto chunkManager = new ChunkManager(32, 1.0f, 20.0f, 0.5);
+	auto chunkManager = std::make_unique<ChunkManager>(32, 1.0f, 20.0f, 0.5f);
 	std::map<std::string, std::shared_ptr<Dimension>> loadedDims;
 
 	if (!worldManagment.load(filename, loadedDims, perlinNoise, *chunkManager)) {
@@ -620,12 +754,13 @@ bool Engine::loadWorld(const std::string& filename) {
 		return false;
 	}
 
+	ownedChunkManager = std::move(chunkManager);
 	dimensions = loadedDims;
 	currentWorldPath = filename;
 	currentSeed = seed;
 
 	if (!dimensions.empty()) {
-		loadDimension(dimensions.begin()->first, seed, perlinNoise, *chunkManager);
+		loadDimension(dimensions.begin()->first, static_cast<unsigned int>(seed), perlinNoise, *ownedChunkManager);
 	}
 
 	std::cout << "World loaded successfuly!" << std::endl;
@@ -635,12 +770,24 @@ bool Engine::loadWorld(const std::string& filename) {
 
 
 void Engine::clearWorld() {
-	scene.workspace->removeAll();
-	if (currentDimension) currentDimension->physics->clear();
+	character.reset();
+	if (scene.workspace) {
+		scene.workspace->removeAll();
+	}
+	if (currentDimension) {
+		if (currentDimension->chunkManager) {
+			currentDimension->chunkManager->clear();
+		}
+		if (currentDimension->physics) {
+			currentDimension->physics->clear();
+		}
+	}
 }
 
 void Engine::clearDimension(const Dimension& dimension) {
-	dimension.physics->clear();
+	if (dimension.physics) {
+		dimension.physics->clear();
+	}
 }
 
 std::map<std::string, std::string> Engine::getWorldsList() const {
@@ -664,6 +811,7 @@ std::shared_ptr<Object3D> Engine::getModel(const std::string& path) {
 		modelCache[path] = model;
 		return model;
 	}
+	modelCache[path] = nullptr;
 	return nullptr;
 }
 size_t Engine::getAvailableStackSpace() {

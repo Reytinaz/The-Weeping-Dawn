@@ -1,14 +1,30 @@
-﻿#include "renderer.hpp"
+#include "renderer.hpp"
 #include "glad.h"
+#include <algorithm>
+#include <cmath>
 
-Renderer::Renderer(int w, int h) : width(w), height(h), shadowMap(nullptr), shader(nullptr), chunkManager(nullptr), postProcess(nullptr) {}
+namespace {
+constexpr int kMaxShaderLights = 16;
+
+float smoothstepFloat(float edge0, float edge1, float x) {
+    float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+}
+
+Renderer::Renderer(int w, int h) : width(w), height(h), chunkManager(nullptr), postProcess(nullptr), currentDimension(nullptr), shader(nullptr), shadowMap(nullptr) {}
 
 Renderer::~Renderer() {
     delete shadowMap;
     delete shader;
     delete postProcess;
+    if (whiteTexture) glDeleteTextures(1, &whiteTexture);
     if (depthFBO) glDeleteFramebuffers(1, &depthFBO);
     if (depthTexture) glDeleteTextures(1, &depthTexture);
+    if (sunMaskFbo) glDeleteFramebuffers(1, &sunMaskFbo);
+    if (sunMaskTexture) glDeleteTextures(1, &sunMaskTexture);
+    if (moonMaskFbo) glDeleteFramebuffers(1, &moonMaskFbo);
+    if (moonMaskTexture) glDeleteTextures(1, &moonMaskTexture);
 }
 
 bool Renderer::init() {
@@ -29,9 +45,6 @@ bool Renderer::init() {
         out vec3 FragPos;
         out vec3 Normal;
         out vec2 TexCoord;
-        out vec4 FragPosLightSpace[)";
-            vertex += std::to_string(MAX_CASCADES);
-            vertex += R"(];
         out float ViewDepth;
         out float WorldHeight;
 
@@ -42,34 +55,45 @@ bool Renderer::init() {
         uniform mat4 model;
         uniform mat4 view;
         uniform mat4 projection;
-        uniform mat4 lightSpaceMatrices[)";
-            vertex += std::to_string(MAX_CASCADES);
-            vertex += R"(];
 
         void main() {
             vec4 worldPos = model * vec4(aPos, 1.0);
             vec4 viewPos = view * worldPos;
-    
+
             FragPos = worldPos.xyz;
             Normal = mat3(transpose(inverse(model))) * aNormal;
             TexCoord = aTexCoord;
-    
+
             vMaterial1 = aMaterial1;
             vMaterial2 = aMaterial2;
             vMaterial3 = aMaterial3;
-    
+
             ViewDepth = -viewPos.z;
             WorldHeight = worldPos.y;
-    
-            for (int i = 0; i < )";
-            vertex += std::to_string(MAX_CASCADES);
-            vertex += R"(; ++i) {
-                FragPosLightSpace[i] = lightSpaceMatrices[i] * worldPos;
-            }
-    
+
             gl_Position = projection * viewPos;
         }
     )";
+
+    std::string sampleShadowHelper = "        float sampleShadowMap(int idx, vec3 uvc) {\n";
+    std::string texelSizeHelper = "        vec2 getShadowMapTexel(int idx) {\n";
+    for (int i = 0; i < MAX_CASCADES; ++i) {
+        std::string idxStr = std::to_string(i);
+        if (i == 0) {
+            sampleShadowHelper += "            if (idx == 0) return texture(shadowMaps[0], uvc);\n";
+            texelSizeHelper += "            if (idx == 0) return 1.0 / vec2(textureSize(shadowMaps[0], 0));\n";
+        }
+        else if (i < MAX_CASCADES - 1) {
+            sampleShadowHelper += "            else if (idx == " + idxStr + ") return texture(shadowMaps[" + idxStr + "], uvc);\n";
+            texelSizeHelper += "            else if (idx == " + idxStr + ") return 1.0 / vec2(textureSize(shadowMaps[" + idxStr + "], 0));\n";
+        }
+        else {
+            sampleShadowHelper += "            return texture(shadowMaps[" + idxStr + "], uvc);\n";
+            texelSizeHelper += "            return 1.0 / vec2(textureSize(shadowMaps[" + idxStr + "], 0));\n";
+        }
+    }
+    sampleShadowHelper += "        }\n";
+    texelSizeHelper += "        }\n";
 
     std::string fragment = R"(
         #version 330 core
@@ -78,7 +102,6 @@ bool Renderer::init() {
         in vec2 TexCoord;
         in vec3 FragPos;
         in vec3 Normal;
-        in vec4 FragPosLightSpace[)" + std::to_string(MAX_CASCADES) + R"(];
         in float ViewDepth;
         in float WorldHeight;
 
@@ -86,10 +109,14 @@ bool Renderer::init() {
         in float vMaterial2;
         in float vMaterial3;
 
-        uniform sampler2D shadowMaps[)" + std::to_string(MAX_CASCADES) + R"(];
+        uniform sampler2DShadow shadowMaps[)" + std::to_string(MAX_CASCADES) + R"(];
         uniform mat4 lightSpaceMatrices[)" + std::to_string(MAX_CASCADES) + R"(];
         uniform float cascadeSplits[)" + std::to_string(MAX_CASCADES + 1) + R"(];
+        uniform float cascadeTexelSizes[)" + std::to_string(MAX_CASCADES) + R"(];
+        uniform float cascadeDepthRanges[)" + std::to_string(MAX_CASCADES) + R"(];
         uniform int numCascades;
+        uniform float shadowStrength;
+        uniform vec3 shadowLightDir;
 
         uniform sampler2D diffuseTexture;
         uniform samplerCube skybox;
@@ -101,10 +128,8 @@ bool Renderer::init() {
         uniform float shininess;
         uniform float bias;
         uniform float gamma;
-        uniform float cascadeRadii[)" + std::to_string(MAX_CASCADES) + R"(];
-        uniform float cascadeBias[)" + std::to_string(MAX_CASCADES) + R"(];
 
-        #define MAX_LIGHTS 8
+        #define MAX_LIGHTS )" + std::to_string(kMaxShaderLights) + R"(
         struct Light {
             int type;
             vec3 position;
@@ -147,54 +172,77 @@ bool Renderer::init() {
             return mix(a, b, f.y);
         }
 
-        float shadowCalculation(vec3 projCoords, int cascadeIndex) {
-            if (projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0 || projCoords.z > 1.0)
-                return 1.0;
-            float currentDepth = projCoords.z;
-            float shadow = 0.0;
-            vec2 texelSize = 1.0 / textureSize(shadowMaps[cascadeIndex], 0);
-            float radius = cascadeRadii[cascadeIndex];
-            int samples = (cascadeIndex == 0) ? 3 : 2;
+)" + sampleShadowHelper + texelSizeHelper + R"(
+        float sampleCascade(int idx, vec3 worldPos, vec3 geomNorm, float NdotL) {
+            float texelWorld = cascadeTexelSizes[idx];
+            float depthRange = max(cascadeDepthRanges[idx], 1.0);
+            float sinTheta = sqrt(max(1.0 - NdotL * NdotL, 0.0));
+            float normalOffset = texelWorld * (0.9 + 1.8 * sinTheta);
+            vec3 biasedPos = worldPos + geomNorm * normalOffset;
 
-            for (int x = -samples; x <= samples; ++x) {
-                for (int y = -samples; y <= samples; ++y) {
-                    vec2 offset = vec2(x, y) * texelSize * radius;
-                    float closestDepth = texture(shadowMaps[cascadeIndex], projCoords.xy + offset).r;
-                    float biasNew = cascadeBias[cascadeIndex];
-                    shadow += currentDepth - biasNew > closestDepth ? 1.0 : 0.0;
+            vec4 fragPosLightSpace = lightSpaceMatrices[idx] * vec4(biasedPos, 1.0);
+            vec3 projCoords = fragPosLightSpace.xyz / fragPosLightSpace.w;
+            projCoords = projCoords * 0.5 + 0.5;
+
+            if (projCoords.x <= 0.0 || projCoords.x >= 1.0 ||
+                projCoords.y <= 0.0 || projCoords.y >= 1.0 ||
+                projCoords.z >= 1.0) {
+                return 1.0;
+            }
+
+            float depthBias = (0.35 * texelWorld + 1.0 * texelWorld * sinTheta) / depthRange;
+            depthBias = clamp(depthBias, 0.00005, 0.005);
+            float compareDepth = clamp(projCoords.z - depthBias, 0.0, 1.0);
+
+            vec2 invTexSize = getShadowMapTexel(idx);
+            float lit = 0.0;
+            for (int x = -1; x <= 1; ++x) {
+                for (int y = -1; y <= 1; ++y) {
+                    vec2 uv = projCoords.xy + vec2(x, y) * invTexSize;
+                    lit += sampleShadowMap(idx, vec3(uv, compareDepth));
                 }
             }
-            shadow /= ((2*samples+1)*(2*samples+1));
-            return 1.0 - shadow;
+            return lit / 9.0;
         }
 
         vec3 calcLightContribution(Light light, vec3 norm, vec3 fragPos, vec3 viewDir, out float diffOut) {
-            vec3 lightDir;
+            vec3 lightDir = vec3(0.0, 1.0, 0.0);
             float attenuation = 1.0;
             float intensity = light.intensity;
+            diffOut = 0.0;
 
             if (light.type == 0) {
-                lightDir = normalize(-light.direction);
+                float dirLen = length(light.direction);
+                if (dirLen <= 1e-5) return vec3(0.0);
+                lightDir = -light.direction / dirLen;
             } else if (light.type == 1) {
                 vec3 lightVec = light.position - fragPos;
                 float dist = length(lightVec);
-                lightDir = lightVec / dist;
-                attenuation = 1.0 / (light.constant + light.linear * dist + light.quadratic * dist * dist);
+                if (dist > 1e-5) lightDir = lightVec / dist;
+                float denom = max(light.constant + light.linear * dist + light.quadratic * dist * dist, 1e-4);
+                attenuation = 1.0 / denom;
             } else if (light.type == 2) {
                 vec3 lightVec = light.position - fragPos;
                 float dist = length(lightVec);
-                lightDir = lightVec / dist;
-                float theta = dot(lightDir, normalize(-light.direction));
-                float epsilon = light.cutOff - light.outerCutOff;
+                if (dist > 1e-5) lightDir = lightVec / dist;
+                float dirLen = length(light.direction);
+                if (dirLen <= 1e-5) return vec3(0.0);
+                float theta = dot(lightDir, -light.direction / dirLen);
+                float epsilon = max(light.cutOff - light.outerCutOff, 1e-4);
                 float spotFactor = clamp((theta - light.outerCutOff) / epsilon, 0.0, 1.0);
-                attenuation = spotFactor / (light.constant + light.linear * dist + light.quadratic * dist * dist);
+                float denom = max(light.constant + light.linear * dist + light.quadratic * dist * dist, 1e-4);
+                attenuation = spotFactor / denom;
+            } else {
+                return vec3(0.0);
             }
 
             float diff = max(dot(norm, lightDir), 0.0);
             diffOut = diff;
             vec3 diffuse = diff * light.color * intensity * attenuation;
-            vec3 halfDir = normalize(lightDir + viewDir);
-            float spec = pow(max(dot(norm, halfDir), 0.0), shininess);
+            vec3 halfVec = lightDir + viewDir;
+            float halfLen = length(halfVec);
+            vec3 halfDir = (halfLen > 1e-5) ? (halfVec / halfLen) : norm;
+            float spec = pow(max(dot(norm, halfDir), 0.0), max(shininess, 1.0));
             vec3 specular = specularStrength * spec * light.color * intensity * attenuation;
             return diffuse + specular;
         }
@@ -204,16 +252,16 @@ bool Renderer::init() {
                 vec2 flippedUV = vec2(TexCoord.x, 1.0 - TexCoord.y);
                 return texture(diffuseTexture, flippedUV);
             }
+            if (materialCount <= 0) {
+                return vec4(objectColor, 1.0);
+            }
 
-            int matIdx1 = int(round(vMaterial1));
-            int matIdx2 = int(round(vMaterial2));
+            int matIdx1 = clamp(int(round(vMaterial1)), 0, max(materialCount - 1, 0));
+            int matIdx2 = clamp(int(round(vMaterial2)), 0, max(materialCount - 1, 0));
             float blend = clamp(vMaterial3, 0.0, 1.0);
 
-            matIdx1 = clamp(matIdx1, 0, materialCount - 1);
-            matIdx2 = clamp(matIdx2, 0, materialCount - 1);
-
-            float uvScale1 = materialUVScale[matIdx1];
-            float uvScale2 = materialUVScale[matIdx2];
+            float uvScale1 = max(materialUVScale[matIdx1], 1e-4);
+            float uvScale2 = max(materialUVScale[matIdx2], 1e-4);
             vec2 baseUV1 = TexCoord * (chunkSize / uvScale1);
             vec2 baseUV2 = TexCoord * (chunkSize / uvScale2);
 
@@ -241,60 +289,80 @@ bool Renderer::init() {
             vec4 materialColor = getMaterialColor();
             if (materialColor.a < 0.1) discard;
 
-            vec3 norm = normalize(Normal);
-            vec3 viewDir = normalize(viewPos - FragPos);
+            float normLen = length(Normal);
+            vec3 norm = (normLen > 1e-5) ? (Normal / normLen) : vec3(0.0, 1.0, 0.0);
+            vec3 toView = viewPos - FragPos;
+            float dist = length(toView);
+            vec3 viewDir = (dist > 1e-5) ? (toView / dist) : vec3(0.0, 0.0, 1.0);
 
-            int cascadeIndex = 0;
-            for (int i = 0; i < numCascades - 1; ++i) {
-                if (ViewDepth > cascadeSplits[i + 1]) cascadeIndex = i + 1;
+            float shadowFactor = 1.0;
+            if (shadowStrength > 0.001 && numCascades > 0 &&
+                ViewDepth >= cascadeSplits[0] && ViewDepth <= cascadeSplits[numCascades]) {
+                int cascadeIndex = 0;
+                for (int i = 0; i < numCascades - 1; ++i) {
+                    if (ViewDepth > cascadeSplits[i + 1]) cascadeIndex = i + 1;
+                }
+                float shadowNdotL = max(dot(norm, shadowLightDir), 0.0);
+                shadowFactor = sampleCascade(cascadeIndex, FragPos, norm, shadowNdotL);
+
+                if (cascadeIndex < numCascades - 1) {
+                    float splitNear = cascadeSplits[cascadeIndex];
+                    float splitFar = cascadeSplits[cascadeIndex + 1];
+                    float blendBand = (splitFar - splitNear) * 0.12;
+                    float distToEdge = splitFar - ViewDepth;
+                    if (blendBand > 0.001 && distToEdge < blendBand) {
+                        float nextShadow = sampleCascade(cascadeIndex + 1, FragPos, norm, shadowNdotL);
+                        float t = clamp(1.0 - distToEdge / blendBand, 0.0, 1.0);
+                        shadowFactor = mix(shadowFactor, nextShadow, t);
+                    }
+                }
+                else {
+                    float maxDist = cascadeSplits[numCascades];
+                    float fadeBand = max(maxDist * 0.1, 0.001);
+                    float fade = clamp((maxDist - ViewDepth) / fadeBand, 0.0, 1.0);
+                    shadowFactor = mix(1.0, shadowFactor, fade);
+                }
             }
-            vec4 fragPosLightSpace = lightSpaceMatrices[cascadeIndex] * vec4(FragPos, 1.0);
-            vec3 projCoords = fragPosLightSpace.xyz / fragPosLightSpace.w;
-            projCoords = projCoords * 0.5 + 0.5;
-            float shadowFactor = shadowCalculation(projCoords, cascadeIndex);
 
-            vec3 lighting = vec3(0.0);
-            float sunDiff = 0.0;
-            for (int i = 0; i < numLights; ++i) {
-                float diffFactor;
-                vec3 contrib = calcLightContribution(lights[i], norm, FragPos, viewDir, diffFactor);
-                if (i == 0 && lights[i].type == 0) sunDiff = diffFactor;
-                lighting += contrib;
-            }
-
-            vec3 sunDir = normalize(-lights[0].direction);
+            vec3 sunDir = (numLights > 0 && length(lights[0].direction) > 1e-5)
+                ? normalize(-lights[0].direction)
+                : shadowLightDir;
             float NdotL = dot(norm, sunDir);
             float slopeFactor = smoothstep(-slopeShadowSmooth, slopeShadowSmooth, NdotL);
             float slopeShadow = mix(1.0 - slopeShadowStrength, 1.0, slopeFactor);
+            float mainShadow = mix(1.0, shadowFactor, shadowStrength) * slopeShadow;
 
-            vec3 ambient = ambientStrength * lights[0].color;
-            vec3 directLight = (ambient + shadowFactor * lighting * slopeShadow) * materialColor.rgb;
+            vec3 lighting = vec3(0.0);
+            float sunDiff = 0.0;
+            int lightCount = min(numLights, MAX_LIGHTS);
+            for (int i = 0; i < lightCount; ++i) {
+                float diffFactor = 0.0;
+                vec3 contrib = calcLightContribution(lights[i], norm, FragPos, viewDir, diffFactor);
+                if (i == 0 && lights[i].type == 0) {
+                    sunDiff = diffFactor;
+                    lighting += contrib * mainShadow;
+                }
+                else {
+                    lighting += contrib;
+                }
+            }
+
+            vec3 ambientColor = (numLights > 0) ? lights[0].color : vec3(1.0);
+            vec3 ambient = ambientStrength * ambientColor;
+            vec3 directLight = (ambient + lighting) * materialColor.rgb;
 
             float reflectionStrength = reflectivity * pow(sunDiff, 0.5);
-            vec3 incident = normalize(FragPos - viewPos);
+            vec3 incident = -viewDir;
             vec3 reflection = reflect(incident, norm);
             vec3 skyReflection = texture(skybox, reflection).rgb;
-            vec3 finalColor = mix(directLight, skyReflection, reflectionStrength); 
- 
-            vec3 dirToFragment = normalize(FragPos - viewPos);
-            vec3 fogColor = texture(skybox, dirToFragment).rgb * skyColor;
-            float dist = length(viewPos - FragPos);
-            float fogFactor = clamp((dist - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
+            vec3 finalColor = mix(directLight, skyReflection, reflectionStrength);
+
+            vec3 fogColor = texture(skybox, incident).rgb * skyColor;
+            float fogRange = max(fogEnd - fogStart, 1e-4);
+            float fogFactor = clamp((dist - fogStart) / fogRange, 0.0, 1.0);
             finalColor = mix(finalColor, fogColor, fogFactor);
 
             FragColor = vec4(finalColor, materialColor.a);
-
-            //FragColor.rgb = pow(finalColor, vec3(1.0 / gamma));
-            //UV TEST
-            //FragColor = vec4(TexCoord, 0.0, 1.0);
-            //CASCADES TEST
-            //if (cascadeIndex == 0) FragColor = vec4(1,0,0,1);
-            //else if (cascadeIndex == 1) FragColor = vec4(0,1,0,1);
-            //else if (cascadeIndex == 2) FragColor = vec4(0,0,1,1);
-            //else FragColor = vec4(1,1,1,1);
-            //VIEW DEPTH TEST
-            //float depth = ViewDepth / 100.0f;
-            //FragColor = vec4(depth, depth, depth, 1.0);
         }
     )";
 
@@ -371,8 +439,9 @@ bool Renderer::init() {
 }
 
 void Renderer::setSize(int w, int h) {
+    if (w <= 0 || h <= 0) return;
     width = w; height = h;
-    if (camera) camera->aspectRatio = static_cast<float>(w) / h;
+    if (camera) camera->aspectRatio = static_cast<float>(w) / static_cast<float>(h);
     glViewport(0, 0, w, h);
 }
 
@@ -385,26 +454,34 @@ void Renderer::clear() {
 }
 
 void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, const std::vector<std::shared_ptr<SourceLight>>& lights, float viewDistance, float gamma) {
-    if (!shadowMap || !camera || !postProcess) return;
-    if (!currentDimension || currentDimension == nullptr) return;
-    
-    std::shared_ptr<SourceLight> globalLight;
-    bool hasGL = false;
-    short amntLights = 0;
+    if (!shader || !shadowMap || !camera || !postProcess) return;
+    if (!currentDimension) return;
 
+    std::shared_ptr<SourceLight> globalLight;
     for (auto& body : currentDimension->celestialBodies) {
-        if (body->name == currentDimension->mainLightSource) {
+        if (body && body->name == currentDimension->mainLightSource) {
             globalLight = body->sourceLight;
-            hasGL = true;
+            break;
         }
-        amntLights++;
     }
 
-    if (!hasGL) return;
-    float sunHeight = -globalLight->direction.y;
-    float sunNorm = std::clamp((sunHeight + 1.0f) / 2.0f, 0.0f, 1.0f);
-    float baseShadowDist = viewDistance * 240.0f;
-    float shadowDist = baseShadowDist * (0.3f + 0.7f * sunNorm);
+    if (!globalLight) return;
+
+    Vector3 sunTravelDir = globalLight->getWorldDirection();
+    float sunDirLen = sunTravelDir.length();
+    if (sunDirLen > 1e-5f) {
+        sunTravelDir = sunTravelDir * (1.0f / sunDirLen);
+    }
+    else {
+        sunTravelDir = Vector3(0.0f, -1.0f, 0.0f);
+    }
+    float sunElevation = -sunTravelDir.y;
+    bool mainLightActive = globalLight->enabled && globalLight->type == DIRECTIONAL_LIGHT;
+    float shadowStrength = mainLightActive ? smoothstepFloat(0.03f, 0.22f, sunElevation) : 0.0f;
+
+    // Keep shadow distance independent of sun angle so cascade radii stay stable.
+    float maxShadowFar = std::max(30.0f, camera->farPlane);
+    float shadowDist = std::clamp(viewDistance * 160.0f, 30.0f, maxShadowFar);
 
     shadowMap->render(objects, *camera, globalLight, shadowDist);
 
@@ -424,85 +501,78 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     shader->setUniform("fogStart", (viewDistance * 170.0f) * currentDimension->fogStart);
     shader->setUniform("fogEnd", viewDistance * 170.0f);
     shader->setUniform("skyColor", currentDimension->skyColor);
-    if (currentDimension && currentDimension->skybox) {
+    if (currentDimension->skybox) {
         glActiveTexture(GL_TEXTURE2);
         glBindTexture(GL_TEXTURE_CUBE_MAP, currentDimension->skybox->getTextureID());
     }
-
 
     const unsigned int shadowUnitStart = 5;
     shadowMap->bindCascadeTextures(shadowUnitStart);
 
     for (int i = 0; i < MAX_CASCADES; ++i) {
-        std::string name = "shadowMaps[" + std::to_string(i) + "]";
-        shader->setUniform(name, (int)(shadowUnitStart + i));
+        shader->setUniform("shadowMaps[" + std::to_string(i) + "]", static_cast<int>(shadowUnitStart + i));
     }
 
     const auto& cascades = shadowMap->getCascades();
-    for (int i = 0; i < MAX_CASCADES; i++) {
-        std::string name = "lightSpaceMatrices[" + std::to_string(i) + "]";
-        shader->setUniform(name, cascades[i].lightSpaceMatrix);
+    for (int i = 0; i < MAX_CASCADES; ++i) {
+        std::string idx = std::to_string(i);
+        shader->setUniform("lightSpaceMatrices[" + idx + "]", cascades[i].lightSpaceMatrix);
+        shader->setUniform("cascadeTexelSizes[" + idx + "]", cascades[i].texelSize);
+        shader->setUniform("cascadeDepthRanges[" + idx + "]", cascades[i].depthRange);
     }
 
     const auto& distances = shadowMap->getCascadeDistances();
-    for (int i = 0; i <= MAX_CASCADES; i++) {
-        shader->setUniform(("cascadeSplits[" + std::to_string(i) + "]").c_str(), distances[i]);
+    for (int i = 0; i <= MAX_CASCADES; ++i) {
+        shader->setUniform("cascadeSplits[" + std::to_string(i) + "]", distances[i]);
     }
 
-    float lowSunFactor = 1.0f + (1.0f - sunNorm) * 2.0f;
-    float cascadeRadii[MAX_CASCADES] = { 0.5f, 1.0f, 1.5f};
-    float cascadeBias[MAX_CASCADES] = { 0.005f, 0.002f, 0.001f};
-    for (int i = 0; i < MAX_CASCADES; ++i) {
-        float factor = (i >= MAX_CASCADES / 2) ? lowSunFactor : 1.0f;
-        shader->setUniform("cascadeRadii[" + std::to_string(i) + "]", cascadeRadii[i] * factor);
-        shader->setUniform("cascadeBias[" + std::to_string(i) + "]", cascadeBias[i] * factor);
-    }
-
+    Vector3 shadowLightDir = (-shadowMap->getEffectiveLightDir()).normalized();
     shader->setUniform("numCascades", MAX_CASCADES);
-    shader->setUniform("numLights", amntLights);
+    shader->setUniform("shadowStrength", shadowStrength);
+    shader->setUniform("shadowLightDir", shadowLightDir);
 
     std::vector<SourceLight*> activeLights;
-
     for (auto& body : currentDimension->celestialBodies) {
-        if (body->sourceLight && body->sourceLight->enabled &&
+        if (body && body->sourceLight && body->sourceLight->enabled &&
             body->name == currentDimension->mainLightSource) {
             activeLights.push_back(body->sourceLight.get());
             break;
         }
     }
     for (auto& body : currentDimension->celestialBodies) {
-        if (body->sourceLight && body->sourceLight->enabled &&
+        if (body && body->sourceLight && body->sourceLight->enabled &&
             body->name != currentDimension->mainLightSource) {
             activeLights.push_back(body->sourceLight.get());
         }
     }
     for (auto& light : lights) {
-        if (light->enabled) {
+        if (light && light->enabled) {
             activeLights.push_back(light.get());
         }
     }
 
-    int numActive = std::min((int)activeLights.size(), MAX_LIGHTS);
+    int numActive = std::min(static_cast<int>(activeLights.size()), kMaxShaderLights);
     shader->setUniform("numLights", numActive);
 
     for (int i = 0; i < numActive; ++i) {
         const auto& L = activeLights[i];
         std::string base = "lights[" + std::to_string(i) + "]";
-        shader->setUniform(base + ".type", L->type);
-        shader->setUniform(base + ".position", L->position);
-        shader->setUniform(base + ".direction", L->direction);
+        shader->setUniform(base + ".type", static_cast<int>(L->type));
+        shader->setUniform(base + ".position", L->getWorldPosition());
+        shader->setUniform(base + ".direction", L->getWorldDirection());
         shader->setUniform(base + ".color", L->color);
         shader->setUniform(base + ".intensity", L->intensity);
         shader->setUniform(base + ".constant", L->constant);
         shader->setUniform(base + ".linear", L->linear);
         shader->setUniform(base + ".quadratic", L->quadratic);
-        shader->setUniform(base + ".cutOff", static_cast<float>(cos(L->cutOff * 3.14159f / 180.0f)));
-        shader->setUniform(base + ".outerCutOff", static_cast<float>(cos(L->outerCutOff * 3.14159f / 180.0f)));
+        shader->setUniform(base + ".cutOff", static_cast<float>(std::cos(L->cutOff * 3.14159f / 180.0f)));
+        shader->setUniform(base + ".outerCutOff", static_cast<float>(std::cos(L->outerCutOff * 3.14159f / 180.0f)));
     }
 
     shader->setUniform("isTerrain", 0);
+    shader->setUniform("diffuseTexture", 1);
     for (auto& obj : objects) {
-        if (!obj->visible) continue;
+        if (!obj || !obj->initialized || !obj->isVisible()) continue;
         shader->setUniform("model", obj->getTransform());
         shader->setUniform("objectColor", obj->color[0], obj->color[1], obj->color[2]);
 
@@ -513,7 +583,6 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
         else {
             glBindTexture(GL_TEXTURE_2D, whiteTexture);
         }
-        shader->setUniform("diffuseTexture", 1);
 
         obj->render();
     }
@@ -524,36 +593,35 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
         shader->setUniform("model", Matrix4::identity());
         shader->setUniform("objectColor", 1.0f, 1.0f, 1.0f);
 
-        for (const auto& chunk : chunks) {
-            if (currentDimension && currentDimension->mergedMaterialSet) {
-                auto globalSet = currentDimension->mergedMaterialSet;
-                int count = globalSet->size();
-                count = std::min(count, 16);
-                shader->setUniform("materialCount", count);
+        if (currentDimension->mergedMaterialSet) {
+            auto globalSet = currentDimension->mergedMaterialSet;
+            int count = std::min(static_cast<int>(globalSet->size()), 16);
+            shader->setUniform("materialCount", count);
 
-                for (int i = 0; i < count; ++i) {
-                    const auto& mat = globalSet->materials[i];
-                    if (mat->hasTexture && mat->getTextureId() == 0) {
-                        mat->loadTexture();
-                    }
-                    std::string texUniform = "materialTextures[" + std::to_string(i) + "]";
-                    std::string uvUniform = "materialUVScale[" + std::to_string(i) + "]";
-                    std::string colUniform = "materialColors[" + std::to_string(i) + "]";
-
-                    if (mat->hasTexture && mat->getTextureId() != 0) {
-                        glActiveTexture(GL_TEXTURE10 + i);
-                        glBindTexture(GL_TEXTURE_2D, mat->getTextureId());
-                        shader->setUniform(texUniform, 10 + i);
-                    }
-                    else {
-                        glActiveTexture(GL_TEXTURE10 + i);
-                        glBindTexture(GL_TEXTURE_2D, whiteTexture);
-                        shader->setUniform(texUniform, 10 + i);
-                    }
-                    shader->setUniform(colUniform, mat->color.x, mat->color.y, mat->color.z);
-                    shader->setUniform(uvUniform, mat->uvScale);
+            for (int i = 0; i < count; ++i) {
+                const auto& mat = globalSet->materials[i];
+                if (mat->hasTexture && mat->getTextureId() == 0) {
+                    mat->loadTexture();
                 }
+                std::string idx = std::to_string(i);
+                glActiveTexture(GL_TEXTURE10 + i);
+                if (mat->hasTexture && mat->getTextureId() != 0) {
+                    glBindTexture(GL_TEXTURE_2D, mat->getTextureId());
+                }
+                else {
+                    glBindTexture(GL_TEXTURE_2D, whiteTexture);
+                }
+                shader->setUniform("materialTextures[" + idx + "]", 10 + i);
+                shader->setUniform("materialColors[" + idx + "]", mat->color.x, mat->color.y, mat->color.z);
+                shader->setUniform("materialUVScale[" + idx + "]", mat->uvScale);
             }
+        }
+        else {
+            shader->setUniform("materialCount", 0);
+        }
+
+        for (const auto& chunk : chunks) {
+            if (!chunk) continue;
             if (chunk->getDiffuseTexture()) {
                 glActiveTexture(GL_TEXTURE1);
                 glBindTexture(GL_TEXTURE_2D, chunk->getDiffuseTexture()->getId());
@@ -568,7 +636,7 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
 }
 
 void Renderer::debugRenderCascade(int cascadeIndex) const {
-    if (!shadowMap || cascadeIndex >= MAX_CASCADES) return;
+    if (!shadowMap || cascadeIndex < 0 || cascadeIndex >= MAX_CASCADES) return;
 
     glViewport(0, 0, 200, 200);
     glDisable(GL_DEPTH_TEST);
@@ -602,6 +670,7 @@ void Renderer::debugRenderCascade(int cascadeIndex) const {
     debugShader.use();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, shadowMap->getCascades()[cascadeIndex].depthTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
     debugShader.setUniform("shadowMap", 0);
 
     static float quadVertices[] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
@@ -620,6 +689,7 @@ void Renderer::debugRenderCascade(int cascadeIndex) const {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
 
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
     glEnable(GL_DEPTH_TEST);
     glViewport(0, 0, width, height);
     glUseProgram(0);
@@ -718,7 +788,9 @@ void Renderer::renderLightMask(const SourceLight& light, unsigned int fbo) {
 
 void Renderer::setChunkManager(ChunkManager* chunkManage) {
     chunkManager = chunkManage;
-    shadowMap->setChunkManager(chunkManage);
+    if (shadowMap) {
+        shadowMap->setChunkManager(chunkManage);
+    }
 }
 
 void Renderer::setCurrentDimension(Dimension* dimension) {

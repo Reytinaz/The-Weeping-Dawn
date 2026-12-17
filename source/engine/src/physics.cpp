@@ -1,7 +1,7 @@
-﻿#include "physics.hpp"
+#include "physics.hpp"
 
 void Physics::addObject(std::shared_ptr<Object3D> obj) {
-    if (obj) {
+    if (obj && std::find(objects.begin(), objects.end(), obj) == objects.end()) {
         objects.push_back(obj);
     }
 }
@@ -16,25 +16,47 @@ void Physics::clear() {
 void Physics::setChunkManager(ChunkManager* terr) {
     chunkManager = terr;
 }
+static void getOBB(const std::shared_ptr<Object3D>& obj, Vector3 axes[3], Vector3& center, Vector3& halfSize) {
+    Matrix4 world = obj->getWorldTransform();
+    const float* d = world.ptr();
+    center = Vector3(d[12], d[13], d[14]);
+
+    Vector3 col0(d[0], d[1], d[2]);
+    Vector3 col1(d[4], d[5], d[6]);
+    Vector3 col2(d[8], d[9], d[10]);
+
+    float sx = col0.length();
+    float sy = col1.length();
+    float sz = col2.length();
+
+    axes[0] = (sx > 1e-6f) ? (col0 / sx) : Vector3(1.0f, 0.0f, 0.0f);
+    axes[1] = (sy > 1e-6f) ? (col1 / sy) : Vector3(0.0f, 1.0f, 0.0f);
+    axes[2] = (sz > 1e-6f) ? (col2 / sz) : Vector3(0.0f, 0.0f, 1.0f);
+    halfSize = Vector3(sx * 0.5f, sy * 0.5f, sz * 0.5f);
+}
+
 bool Physics::raycast(const Vector3& origin, const Vector3& direction, float maxDistance, Vector3& hitPoint, std::shared_ptr<Object3D>& hitObject, std::vector<std::shared_ptr<Object3D>> ignoreList) {
     float closestDist = maxDistance;
     bool hit = false;
     for (auto& obj : objects) {
-        for (auto& objIgnore : ignoreList) {
-            if (obj == objIgnore) {
-                continue;
-            }
+        if (!obj || !obj->canRaycast) continue;
+        if (std::find(ignoreList.begin(), ignoreList.end(), obj) != ignoreList.end()) {
+            continue;
         }
-        if (!obj->canRaycast) continue;
 
-        Vector3 halfSize = obj->scale * 0.5f;
-        Vector3 minWorld = obj->position - halfSize;
-        Vector3 maxWorld = obj->position + halfSize;
+        Vector3 axes[3], center, halfSize;
+        getOBB(obj, axes, center, halfSize);
+        Vector3 worldExtents(
+            std::abs(axes[0].x) * halfSize.x + std::abs(axes[1].x) * halfSize.y + std::abs(axes[2].x) * halfSize.z,
+            std::abs(axes[0].y) * halfSize.x + std::abs(axes[1].y) * halfSize.y + std::abs(axes[2].y) * halfSize.z,
+            std::abs(axes[0].z) * halfSize.x + std::abs(axes[1].z) * halfSize.y + std::abs(axes[2].z) * halfSize.z
+        );
+        Vector3 minWorld = center - worldExtents;
+        Vector3 maxWorld = center + worldExtents;
 
         float tmin = 0.0f;
         float tmax = maxDistance;
 
-        // X
         if (std::abs(direction.x) > 1e-6f) {
             float invDirX = 1.0f / direction.x;
             float tx1 = (minWorld.x - origin.x) * invDirX;
@@ -43,11 +65,10 @@ bool Physics::raycast(const Vector3& origin, const Vector3& direction, float max
             tmin = std::max(tmin, tx1);
             tmax = std::min(tmax, tx2);
         }
-        else {
-            if (origin.x < minWorld.x || origin.x > maxWorld.x) continue;
+        else if (origin.x < minWorld.x || origin.x > maxWorld.x) {
+            continue;
         }
 
-        // Y
         if (std::abs(direction.y) > 1e-6f) {
             float invDirY = 1.0f / direction.y;
             float ty1 = (minWorld.y - origin.y) * invDirY;
@@ -56,11 +77,10 @@ bool Physics::raycast(const Vector3& origin, const Vector3& direction, float max
             tmin = std::max(tmin, ty1);
             tmax = std::min(tmax, ty2);
         }
-        else {
-            if (origin.y < minWorld.y || origin.y > maxWorld.y) continue;
+        else if (origin.y < minWorld.y || origin.y > maxWorld.y) {
+            continue;
         }
 
-        // Z
         if (std::abs(direction.z) > 1e-6f) {
             float invDirZ = 1.0f / direction.z;
             float tz1 = (minWorld.z - origin.z) * invDirZ;
@@ -69,8 +89,8 @@ bool Physics::raycast(const Vector3& origin, const Vector3& direction, float max
             tmin = std::max(tmin, tz1);
             tmax = std::min(tmax, tz2);
         }
-        else {
-            if (origin.z < minWorld.z || origin.z > maxWorld.z) continue;
+        else if (origin.z < minWorld.z || origin.z > maxWorld.z) {
+            continue;
         }
 
         if (tmin <= tmax && tmin >= 0.0f && tmin < closestDist) {
@@ -84,65 +104,8 @@ bool Physics::raycast(const Vector3& origin, const Vector3& direction, float max
 }
 
 bool Physics::raycast(const Vector3& origin, const Vector3& direction, float maxDistance, Vector3& hitPoint, std::shared_ptr<Object3D>& hitObject) {
-    float closestDist = maxDistance;
-    bool hit = false;
-    for (auto& obj : objects) {
-        if (!obj->canRaycast) continue;
-
-        Vector3 halfSize = obj->scale * 0.5f;
-        Vector3 minWorld = obj->position - halfSize;
-        Vector3 maxWorld = obj->position + halfSize;
-
-        float tmin = 0.0f;
-        float tmax = maxDistance;
-
-        // X
-        if (std::abs(direction.x) > 1e-6f) {
-            float invDirX = 1.0f / direction.x;
-            float tx1 = (minWorld.x - origin.x) * invDirX;
-            float tx2 = (maxWorld.x - origin.x) * invDirX;
-            if (tx1 > tx2) std::swap(tx1, tx2);
-            tmin = std::max(tmin, tx1);
-            tmax = std::min(tmax, tx2);
-        }
-        else {
-            if (origin.x < minWorld.x || origin.x > maxWorld.x) continue;
-        }
-
-        // Y
-        if (std::abs(direction.y) > 1e-6f) {
-            float invDirY = 1.0f / direction.y;
-            float ty1 = (minWorld.y - origin.y) * invDirY;
-            float ty2 = (maxWorld.y - origin.y) * invDirY;
-            if (ty1 > ty2) std::swap(ty1, ty2);
-            tmin = std::max(tmin, ty1);
-            tmax = std::min(tmax, ty2);
-        }
-        else {
-            if (origin.y < minWorld.y || origin.y > maxWorld.y) continue;
-        }
-
-        // Z
-        if (std::abs(direction.z) > 1e-6f) {
-            float invDirZ = 1.0f / direction.z;
-            float tz1 = (minWorld.z - origin.z) * invDirZ;
-            float tz2 = (maxWorld.z - origin.z) * invDirZ;
-            if (tz1 > tz2) std::swap(tz1, tz2);
-            tmin = std::max(tmin, tz1);
-            tmax = std::min(tmax, tz2);
-        }
-        else {
-            if (origin.z < minWorld.z || origin.z > maxWorld.z) continue;
-        }
-
-        if (tmin <= tmax && tmin >= 0.0f && tmin < closestDist) {
-            closestDist = tmin;
-            hitPoint = origin + direction * tmin;
-            hitObject = obj;
-            hit = true;
-        }
-    }
-    return hit;
+    static const std::vector<std::shared_ptr<Object3D>> emptyIgnore;
+    return raycast(origin, direction, maxDistance, hitPoint, hitObject, emptyIgnore);
 }
 
 struct Contact {
@@ -152,32 +115,6 @@ struct Contact {
     Vector3 contactPoint;
     float penetration = 0.f;
 };
-
-
-static void getOBB(const std::shared_ptr<Object3D>& obj, Vector3 axes[3], Vector3& center, Vector3& halfSize) {
-    center = obj->position;
-    halfSize = obj->scale * 0.5f;
-
-    float yaw = obj->rotation.y;
-    float pitch = obj->rotation.x;
-    float roll = obj->rotation.z;
-
-    float cy = cos(yaw);   float sy = sin(yaw);
-    float cp = cos(pitch); float sp = sin(pitch);
-    float cr = cos(roll);  float sr = sin(roll);
-
-    axes[0].x = cy * cr + sy * sp * sr;
-    axes[0].y = cp * sr;
-    axes[0].z = -sy * cr + cy * sp * sr;
-
-    axes[1].x = -cy * sr + sy * sp * cr;
-    axes[1].y = cp * cr;
-    axes[1].z = sy * sr + cy * sp * cr;
-
-    axes[2].x = sy * cp;
-    axes[2].y = -sp;
-    axes[2].z = cy * cp;
-}
 
 static void projectOBB(const Vector3& axis, const Vector3& center, const Vector3 axes[3], const Vector3& halfSize, float& min, float& max) {
     float p = axis.dot(center);
@@ -272,8 +209,8 @@ static void resolveContact(Contact& contact, float dt) {
         }
     }
 
-    Vector3 ra = contact.contactPoint - a->position;
-    Vector3 rb = contact.contactPoint - b->position;
+    Vector3 ra = contact.contactPoint - a->getWorldPosition();
+    Vector3 rb = contact.contactPoint - b->getWorldPosition();
 
     Vector3 velA = a->velocity + a->angularVelocity.cross(ra);
     Vector3 velB = b->velocity + b->angularVelocity.cross(rb);

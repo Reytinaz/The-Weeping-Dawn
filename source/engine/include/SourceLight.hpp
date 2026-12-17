@@ -25,6 +25,9 @@ public:
     bool enabled = false;
 
     SourceLight(const std::string& name);
+
+    Vector3 getWorldPosition() const;
+    Vector3 getWorldDirection() const;
 };
 
 #endif

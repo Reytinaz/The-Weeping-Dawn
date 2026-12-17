@@ -13,11 +13,13 @@
 #define MAX_CASCADES 3
 
 struct Cascade {
-    unsigned int fbo;
-    unsigned int depthTex;
+    unsigned int fbo = 0;
+    unsigned int depthTex = 0;
     Matrix4 lightSpaceMatrix;
-    float nearDist;
-    float farDist;
+    float nearDist = 0.0f;
+    float farDist = 0.0f;
+    float texelSize = 0.0f;
+    float depthRange = 1.0f;
 };
 
 class ShadowMap {
@@ -26,11 +28,17 @@ public:
     ~ShadowMap();
 
     bool init();
+    void updateCascades(const Camera& camera, const Vector3& lightDir, float viewDistance,
+        const Vector3* worldMin = nullptr, const Vector3* worldMax = nullptr);
     void render(const std::vector<std::shared_ptr<Object3D>>& objects,
         const Camera& camera,
         std::shared_ptr<SourceLight> sunlight, float viewDistance);
     void bindCascadeTextures(unsigned int startUnit) const;
     void setChunkManager(ChunkManager* cm) { chunkManager = cm; }
+
+    static Vector3 clampLightDirection(const Vector3& lightDir);
+    Vector3 getEffectiveLightDir() const { return effectiveLightDir; }
+    int getResolution() const { return resolution; }
 
     const std::vector<Cascade>& getCascades() const { return cascades; }
     const std::vector<float>& getCascadeDistances() const { return cascadeDistances; }
@@ -40,18 +48,21 @@ public:
         for (int i = 0; i < MAX_CASCADES; ++i)
             matrices[i] = cascades[i].lightSpaceMatrix;
         return matrices;
-     }
+    }
 private:
     int resolution;
     Shader depthShader;
     ChunkManager* chunkManager;
+    Vector3 effectiveLightDir;
 
     std::vector<Cascade> cascades;
     std::vector<float> cascadeDistances;
 
     void computeCascadeDistances(float nearPlane, float farPlane);
-    std::vector<Vector4> getFrustumCornersWorldSpace(const Matrix4& proj, const Matrix4& view) const;
-    Matrix4 calculateLightMatrix(const Camera& camera, float nearDist, float farDist, const Vector3& lightDir, int cascadeIndex) const;
+    Matrix4 calculateLightMatrix(const Camera& camera, const Vector3& camForward,
+        float nearDist, float farDist, const Vector3& lightDir,
+        const Vector3* worldMin, const Vector3* worldMax,
+        float& outTexelSize, float& outDepthRange) const;
 };
 
 #endif

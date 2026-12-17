@@ -16,7 +16,7 @@ PostProcess::~PostProcess() {
 }
 
 bool PostProcess::init() {
-    // Основная цветовая текстура
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     glGenTextures(1, &colorTexture);
     glBindTexture(GL_TEXTURE_2D, colorTexture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
@@ -25,14 +25,14 @@ bool PostProcess::init() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    // Временная текстура для лучей
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ
     glGenTextures(1, &tempTexture);
     glBindTexture(GL_TEXTURE_2D, tempTexture);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // Настройка основного FBO
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ FBO
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTexture, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -40,7 +40,7 @@ bool PostProcess::init() {
         return false;
     }
 
-    // Настройка временного FBO
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ FBO
     glBindFramebuffer(GL_FRAMEBUFFER, tempFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tempTexture, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -49,7 +49,7 @@ bool PostProcess::init() {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-    // Экранный квад
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅ
     float quadVertices[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,
          1.0f, -1.0f, 1.0f, 0.0f,
@@ -67,7 +67,7 @@ bool PostProcess::init() {
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(2 * sizeof(float)));
     glEnableVertexAttribArray(1);
 
-    // Шейдер лучей
+    // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ
     const char* godRaysVS = R"(
         #version 330 core
         layout(location = 0) in vec2 aPos;
@@ -112,7 +112,7 @@ bool PostProcess::init() {
         }
     )";
 
-    // Шейдер смешивания
+    // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
     const char* blendFS = R"(
         #version 330 core
         out vec4 FragColor;
@@ -187,7 +187,7 @@ void PostProcess::renderGodRaysMulti(const std::vector<GodRayParams>& params) {
     glBindTexture(GL_TEXTURE_2D, colorTexture);
     godRaysShader.setUniform("sourceTexture", 0);
 
-    // Проверка uniform'ов до цикла
+    // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ uniform'пїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅ
     GLint lightPosLoc = glGetUniformLocation(godRaysShader.getProgramID(), "lightPos");
     GLint lightColorLoc = glGetUniformLocation(godRaysShader.getProgramID(), "lightColor");
     if (lightPosLoc == -1) std::cerr << "lightPos uniform not found!" << std::endl;
@@ -244,7 +244,7 @@ void PostProcess::renderToScreen() {
     if (quadVAO == 0) {
         createQuad();
     }
-    glBindVertexArray(quadVAO); // РАСКОММЕНТИРУЙ!
+    glBindVertexArray(quadVAO); // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ!
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
 }

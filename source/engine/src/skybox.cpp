@@ -1,4 +1,4 @@
-﻿#include "skybox.hpp"
+#include "skybox.hpp"
 #include "glad.h"
 #include "SFML/Graphics.hpp"
 #include "renderer.hpp"

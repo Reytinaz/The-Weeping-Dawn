@@ -5,7 +5,7 @@
 #include "camera.hpp"
 #include "physics.hpp"
 
-// Состояния персонажа
+// пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
 enum class CharacterState {
     IDLE,
     MOVING,

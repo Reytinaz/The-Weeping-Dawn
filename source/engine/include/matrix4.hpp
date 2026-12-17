@@ -20,7 +20,8 @@ public:
     static Matrix4 lookAt(const Vector3& eye, const Vector3& target, const Vector3& up);
     static Matrix4 orthographic(float left, float right, float bottom, float top, float near, float far);
     Matrix4 inverse() const;
-    Vector3 transformPoint(const Vector3& v);
+    Vector3 transformPoint(const Vector3& v) const;
+    Vector3 transformDirection(const Vector3& v) const;
 
     Matrix4 operator*(const Matrix4& other) const;
     Vector3 operator*(const Vector3& v) const;

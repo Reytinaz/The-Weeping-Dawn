@@ -16,21 +16,21 @@ private:
     bool debugEnabled = false;
     int width, height;
     unsigned int whiteTexture = 0;
-    unsigned int depthFBO;
-    unsigned int depthTexture;
+    unsigned int depthFBO = 0;
+    unsigned int depthTexture = 0;
 
-    unsigned int sunMaskFbo;
-    unsigned int sunMaskTexture;
-    unsigned int moonMaskFbo;
-    unsigned int moonMaskTexture;
+    unsigned int sunMaskFbo = 0;
+    unsigned int sunMaskTexture = 0;
+    unsigned int moonMaskFbo = 0;
+    unsigned int moonMaskTexture = 0;
 
     Shader maskShader;
     bool maskInit = false;
-    unsigned int maskVao, maskVbo;
+    unsigned int maskVao = 0, maskVbo = 0;
 
-    ChunkManager* chunkManager;
-    PostProcess* postProcess;
-    Dimension* currentDimension;
+    ChunkManager* chunkManager = nullptr;
+    PostProcess* postProcess = nullptr;
+    Dimension* currentDimension = nullptr;
     std::vector<GodRayParams> rayParams;
     void renderLightMask(const SourceLight& light, unsigned int fbo);
 public:

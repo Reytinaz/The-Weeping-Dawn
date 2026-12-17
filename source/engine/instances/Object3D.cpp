@@ -1,4 +1,5 @@
 #include "Object3D.hpp"
+#include "SourceLight.hpp"
 #include "glad.h"
 #include "fstream"
 #include "sstream"
@@ -26,30 +27,37 @@ Object3D::Object3D(const std::string& name, ObjectType type) : Instance(name, "O
 Object3D::~Object3D() { cleanup(); }
 
 Object3D::Object3D(Object3D&& other) noexcept
-    : type(other.type),
+    : Instance(std::move(other.name), std::move(other.className)),
+    type(other.type),
     position(other.position), rotation(other.rotation), scale(other.scale),
-    velocity(other.velocity), mass(other.mass), restitution(other.restitution),
-    friction(other.friction), isStatic(other.isStatic), useGravity(other.useGravity), VAO(other.VAO), VBO(other.VBO), EBO(other.EBO),
+    velocity(other.velocity), angularVelocity(other.angularVelocity),
+    mass(other.mass), restitution(other.restitution),
+    friction(other.friction), isStatic(other.isStatic), useGravity(other.useGravity),
+    canRaycast(other.canRaycast),
+    diffuseTexture(std::move(other.diffuseTexture)), normalTexture(std::move(other.normalTexture)),
+    diffuseTexturePath(std::move(other.diffuseTexturePath)), normalTexturePath(std::move(other.normalTexturePath)),
+    modelPath(std::move(other.modelPath)), modelScale(other.modelScale),
+    VAO(other.VAO), VBO(other.VBO), EBO(other.EBO),
     vertexCount(other.vertexCount), indexCount(other.indexCount),
-    initialized(other.initialized), diffuseTexture(other.diffuseTexture), normalTexture(other.normalTexture) {
-    cleanup();
+    initialized(other.initialized) {
+    visible = other.visible;
     for (int i = 0; i < 3; ++i) color[i] = other.color[i];
     other.VAO = other.VBO = other.EBO = 0;
+    other.vertexCount = other.indexCount = 0;
     other.initialized = false;
-    canRaycast = other.canRaycast;
-    normalTexturePath = other.normalTexturePath;
-    diffuseTexturePath = other.diffuseTexturePath;
-    modelPath = other.modelPath;
 }
 
 Object3D& Object3D::operator=(Object3D&& other) noexcept {
     if (this != &other) {
         cleanup();
+        name = std::move(other.name);
+        className = std::move(other.className);
         type = other.type;
         position = other.position;
         rotation = other.rotation;
         scale = other.scale;
         velocity = other.velocity;
+        angularVelocity = other.angularVelocity;
         mass = other.mass;
         restitution = other.restitution;
         friction = other.friction;
@@ -61,23 +69,58 @@ Object3D& Object3D::operator=(Object3D&& other) noexcept {
         vertexCount = other.vertexCount; indexCount = other.indexCount;
         initialized = other.initialized;
         other.VAO = other.VBO = other.EBO = 0;
+        other.vertexCount = other.indexCount = 0;
         other.initialized = false;
-        diffuseTexture = other.diffuseTexture; 
-        normalTexture = other.normalTexture;
+        diffuseTexture = std::move(other.diffuseTexture);
+        normalTexture = std::move(other.normalTexture);
         canRaycast = other.canRaycast;
-        normalTexturePath = other.normalTexturePath;
-        diffuseTexturePath = other.diffuseTexturePath;
-        modelPath = other.modelPath;
+        normalTexturePath = std::move(other.normalTexturePath);
+        diffuseTexturePath = std::move(other.diffuseTexturePath);
+        modelPath = std::move(other.modelPath);
+        modelScale = other.modelScale;
     }
     return *this;
 }
 
-Matrix4 Object3D::getTransform() const {
+Matrix4 Object3D::getLocalTransform() const {
     return Matrix4::translation(position) *
         Matrix4::rotationY(rotation.y) *
         Matrix4::rotationX(rotation.x) *
         Matrix4::rotationZ(rotation.z) *
         Matrix4::scale(scale);
+}
+
+Matrix4 Object3D::getWorldTransform() const {
+    Matrix4 local = getLocalTransform();
+    auto p = parent.lock();
+    while (p) {
+        if (auto parentObj = std::dynamic_pointer_cast<Object3D>(p)) {
+            return parentObj->getWorldTransform() * local;
+        }
+        if (auto parentLight = std::dynamic_pointer_cast<SourceLight>(p)) {
+            return Matrix4::translation(parentLight->getWorldPosition()) * local;
+        }
+        p = p->parent.lock();
+    }
+    return local;
+}
+
+Matrix4 Object3D::getTransform() const {
+    return getWorldTransform();
+}
+
+Vector3 Object3D::getWorldPosition() const {
+    Matrix4 world = getWorldTransform();
+    return Vector3(world.data[12], world.data[13], world.data[14]);
+}
+
+Vector3 Object3D::getWorldScale() const {
+    Matrix4 world = getWorldTransform();
+    return Vector3(
+        Vector3(world.data[0], world.data[1], world.data[2]).length(),
+        Vector3(world.data[4], world.data[5], world.data[6]).length(),
+        Vector3(world.data[8], world.data[9], world.data[10]).length()
+    );
 }
 
 bool Object3D::initOpenGL() {
@@ -141,8 +184,9 @@ void Object3D::setNormalTexture(std::shared_ptr<Texture> texture) {
 
 void Object3D::getWorldBounds(Vector3& worldMin, Vector3& worldMax) const {
     if (vertices.empty()) {
-        worldMin = position;
-        worldMax = position;
+        Vector3 worldPos = getWorldPosition();
+        worldMin = worldPos;
+        worldMax = worldPos;
         return;
     }
 
@@ -439,11 +483,17 @@ void Object3D::applyModelScale() {
     if (vertices.empty()) {
         return;
     }
+    if (std::abs(modelScale.x - 1.0f) < 1e-6f &&
+        std::abs(modelScale.y - 1.0f) < 1e-6f &&
+        std::abs(modelScale.z - 1.0f) < 1e-6f && initialized) {
+        return;
+    }
     for (auto& v : vertices) {
         v.x *= modelScale.x;
         v.y *= modelScale.y;
         v.z *= modelScale.z;
     }
+    computeBounds();
     setupBuffers(true);
 }
 
@@ -641,9 +691,9 @@ void Object3D::normalizeScale() {
     setupBuffers();
 }
 void Object3D::setupBuffers(bool ignore) {
-    if (!ignore) {
-        if (vertices.empty() || initialized) return;
-    }
+    if (vertices.empty()) return;
+    if (!ignore && initialized) return;
+    if (VAO || VBO || EBO) cleanup();
 
     struct Vertex {
         float px, py, pz;

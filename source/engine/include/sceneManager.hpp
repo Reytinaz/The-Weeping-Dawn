@@ -23,8 +23,9 @@ public:
 
     SceneManager() {
         root = std::make_shared<Container>("game", "Container");
-        interface = std::make_shared<Container>("interface", "Container");
-        workspace = std::make_shared<Container>("workspace", "Container");
+        interface = root->addChild<Container>("interface", "Container");
+        workspace = root->addChild<Container>("workspace", "Container");
+        root->clearHierarchyDirty(true);
     }
 };
 

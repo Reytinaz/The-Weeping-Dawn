@@ -30,11 +30,11 @@ Button::~Button() {
 }
 
 void Button::render(sf::RenderWindow& window) {
-    if (!visible || !shape || !text) return;
+    if (!isVisible() || !shape || !text) return;
 
-    sf::Vector2f windowSize = static_cast<sf::Vector2f>(window.getSize());
-    sf::Vector2f absSize = sf::Vector2f(size.x * windowSize.x, size.y * windowSize.y);
-    sf::Vector2f absPos = sf::Vector2f(position.x * windowSize.x, position.y * windowSize.y);
+    sf::FloatRect rect = getAbsoluteRect(static_cast<sf::Vector2f>(window.getSize()));
+    sf::Vector2f absSize = rect.size;
+    sf::Vector2f absPos = rect.position;
     sf::FloatRect textBounds = text->getLocalBounds();
 
     shape->setSize(absSize);
@@ -72,7 +72,5 @@ void Button::render(sf::RenderWindow& window) {
 
 
 bool Button::contains(const sf::Vector2f& point, sf::RenderWindow& window) const {
-    sf::Vector2f windowSize = static_cast<sf::Vector2f>(window.getSize());
-    sf::FloatRect bounds(sf::Vector2f(position.x * windowSize.x, position.y * windowSize.y), sf::Vector2f(size.x * windowSize.x, size.y * windowSize.y));
-    return bounds.contains(point);
+    return getAbsoluteRect(static_cast<sf::Vector2f>(window.getSize())).contains(point);
 }

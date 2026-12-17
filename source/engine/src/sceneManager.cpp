@@ -1,15 +1,18 @@
 #include "sceneManager.hpp"
+#include <climits>
 
 std::vector<std::shared_ptr<Object3D>> SceneManager::collect3DObjects() const {
     std::vector<std::shared_ptr<Object3D>> result;
+    if (!workspace) return result;
 
-    std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
+    std::function<void(const std::shared_ptr<Instance>&)> traverse = [&](const std::shared_ptr<Instance>& node) {
+        if (!node || !node->visible) return;
         if (auto objInst = std::dynamic_pointer_cast<Object3D>(node)) {
-            if (objInst->initialized && objInst->isVisible()) {
+            if (objInst->initialized) {
                 result.push_back(objInst);
             }
         }
-        for (auto& child : node->children) {
+        for (const auto& child : node->children) {
             traverse(child);
         }
     };
@@ -20,44 +23,45 @@ std::vector<std::shared_ptr<Object3D>> SceneManager::collect3DObjects() const {
 
 std::vector<std::shared_ptr<SourceLight>> SceneManager::collectLights() const {
     std::vector<std::shared_ptr<SourceLight>> result;
+    if (!workspace) return result;
 
-    std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
-        if (auto objInst = std::dynamic_pointer_cast<SourceLight>(node)) {
-            if (objInst->enabled) {
-                result.push_back(objInst);
+    std::function<void(const std::shared_ptr<Instance>&)> traverse = [&](const std::shared_ptr<Instance>& node) {
+        if (!node) return;
+        if (auto lightInst = std::dynamic_pointer_cast<SourceLight>(node)) {
+            if (lightInst->enabled) {
+                result.push_back(lightInst);
             }
         }
-        for (auto& child : node->children) {
+        for (const auto& child : node->children) {
             traverse(child);
         }
-        };
+    };
 
     traverse(workspace);
     return result;
 }
 
 void SceneManager::renderInterface(sf::RenderWindow& window) const {
-    std::vector<std::shared_ptr<Instance>> visibleElements;
+    if (!interface) return;
+    std::vector<std::shared_ptr<InstanceUI>> visibleElements;
 
-    std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
-        if (!node->visible) return;
-        visibleElements.push_back(node);
-        for (auto& child : node->children) {
+    std::function<void(const std::shared_ptr<Instance>&)> traverse = [&](const std::shared_ptr<Instance>& node) {
+        if (!node || !node->visible) return;
+        if (auto ui = std::dynamic_pointer_cast<InstanceUI>(node)) {
+            visibleElements.push_back(ui);
+        }
+        for (const auto& child : node->children) {
             traverse(child);
         }
     };
     traverse(interface);
 
-    std::sort(visibleElements.begin(), visibleElements.end(),
-        [](std::shared_ptr<Instance> a, std::shared_ptr<Instance> b) {
-            if (std::dynamic_pointer_cast<InstanceUI>(a) && std::dynamic_pointer_cast<InstanceUI>(b)) {
-                return std::dynamic_pointer_cast<InstanceUI>(a)->zIndex < std::dynamic_pointer_cast<InstanceUI>(b)->zIndex;
-            }
-            else return false;
-    });
+    std::stable_sort(visibleElements.begin(), visibleElements.end(),
+        [](const std::shared_ptr<InstanceUI>& a, const std::shared_ptr<InstanceUI>& b) {
+            return a->zIndex < b->zIndex;
+        });
 
-
-    for (auto& node : visibleElements) {
+    for (const auto& node : visibleElements) {
         if (auto obj = std::dynamic_pointer_cast<Text>(node)) {
             obj->render(window);
         }

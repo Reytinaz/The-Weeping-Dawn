@@ -1,4 +1,4 @@
-﻿#ifndef TERRAIN_HPP
+#ifndef TERRAIN_HPP
 #define TERRAIN_HPP
 
 #include "texture.hpp"
@@ -83,6 +83,7 @@ public:
     void computeNormals();
 
     void setDiffuseTexture(const std::string& filepath);
+    void setDiffuseTexture(std::shared_ptr<Texture> texture) { diffuseTexture = std::move(texture); }
     std::string getTexturePath() { return texturePath; }
     void setTexturePath(const std::string& filepath) { texturePath = filepath; }
     std::shared_ptr<Texture> getDiffuseTexture();
@@ -105,9 +106,7 @@ public:
     std::vector<std::shared_ptr<Instance>> objects;
 
     void clearStructures() {
-        for (auto& s : structures) {
-
-        }
+        structures.clear();
         objects.clear();
     }
     bool containsPoint(float worldX, float worldZ) const {
@@ -125,6 +124,7 @@ public:
     std::shared_ptr<PerlinNoise> noise;
     int gridX, gridZ;
     int64_t id;
+    bool dirty = false;
 private:
     int m_width, m_depth;
     float m_gridSpacing;  

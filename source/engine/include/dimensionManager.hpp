@@ -25,8 +25,8 @@ public:
 
     std::string name;
     bool active = false;
-    Physics* physics;
-    ChunkManager* chunkManager;
+    Physics* physics = nullptr;
+    ChunkManager* chunkManager = nullptr;
     std::vector<std::shared_ptr<CelestialBody>> celestialBodies;
     std::shared_ptr<Skybox> skybox;
     std::vector<std::string> skyboxFaces;
@@ -59,16 +59,16 @@ public:
     Vector3 nightSkyColor = Vector3(0.01f, 0.01f, 0.04f);
     std::string mainLightSource = "Sun";
 
-    std::shared_ptr<Biome> getBiomeAt(float worldX, float worldZ, std::shared_ptr<PerlinNoise> noise) {
-        if (biomes.empty()) return nullptr;
-
+    int getBiomeIndexAt(float worldX, float worldZ, const PerlinNoise* noise) const {
+        if (biomes.empty() || !noise) return -1;
         float biomeNoise = noise->noise(worldX * biomeScale, worldZ * biomeScale);
         float t = (biomeNoise + 1.0f) * 0.5f;
-
         int index = static_cast<int>(t * biomes.size());
-        index = std::min(index, static_cast<int>(biomes.size()) - 1);
-
-        return biomes[index];
+        return std::clamp(index, 0, static_cast<int>(biomes.size()) - 1);
+    }
+    std::shared_ptr<Biome> getBiomeAt(float worldX, float worldZ, std::shared_ptr<PerlinNoise> noise) const {
+        int index = getBiomeIndexAt(worldX, worldZ, noise.get());
+        return index >= 0 ? biomes[index] : nullptr;
     }
     void ensureMergedMaterialCache() const {
         std::lock_guard<std::mutex> lock(mergedMutex);
@@ -91,54 +91,73 @@ public:
     }
     std::vector<BiomeBlend> getBiomesAt(float worldX, float worldZ,
         std::shared_ptr<PerlinNoise> noise,
-        float blendRadius) {
+        float blendRadius) const {
         std::vector<BiomeBlend> result;
-
-        if (biomes.empty()) {
+        const size_t biomeCount = biomes.size();
+        if (biomeCount == 0 || !noise) return result;
+        if (biomeCount == 1) {
+            result.push_back({ biomes[0], 1.0f });
             return result;
         }
-        std::map<std::shared_ptr<Biome>, float> weights;
 
-        float actualRadius = std::max(1.0f, blendRadius);
-        int samples = 7;
-        float step = actualRadius * 2.0f / samples;
-
-        for (int i = 0; i <= samples; ++i) {
-            for (int j = 0; j <= samples; ++j) {
-                float x = worldX - actualRadius + i * step;
-                float z = worldZ - actualRadius + j * step;
-
-                auto biome = getBiomeAt(x, z, noise);
-                if (biome) {
-                    float dx = x - worldX;
-                    float dz = z - worldZ;
-                    float dist = sqrt(dx * dx + dz * dz);
-                    if (dist >= actualRadius) continue;
-                    float t = dist / actualRadius;
+        struct KernelSample {
+            float ox;
+            float oz;
+            float weight;
+        };
+        static const std::vector<KernelSample> kernel = []() {
+            std::vector<KernelSample> samplesOut;
+            constexpr int samples = 7;
+            constexpr float step = 2.0f / samples;
+            for (int i = 0; i <= samples; ++i) {
+                float ox = -1.0f + i * step;
+                for (int j = 0; j <= samples; ++j) {
+                    float oz = -1.0f + j * step;
+                    float distSq = ox * ox + oz * oz;
+                    if (distSq >= 1.0f) continue;
+                    float t = std::sqrt(distSq);
                     float smooth = 1.0f - (t * t * (3.0f - 2.0f * t));
                     if (smooth > 0.001f) {
-                        weights[biome] += smooth;
+                        samplesOut.push_back({ ox, oz, smooth });
                     }
                 }
             }
+            return samplesOut;
+        }();
+
+        float stackWeights[32] = {};
+        std::vector<float> heapWeights;
+        float* weights = stackWeights;
+        if (biomeCount > 32) {
+            heapWeights.assign(biomeCount, 0.0f);
+            weights = heapWeights.data();
         }
 
-        if (weights.empty()) {
-            auto currentBiome = getBiomeAt(worldX, worldZ, noise);
-            if (currentBiome) weights[currentBiome] = 1.0f;
-        }
+        const float actualRadius = std::max(1.0f, blendRadius);
+        const PerlinNoise* rawNoise = noise.get();
+        float totalWeight = 0.0f;
 
-        float totalWeight = 0;
-        for (auto& [biome, weight] : weights) {
-            totalWeight += weight;
-        }
-
-        if (totalWeight > 0) {
-            for (auto& [biome, weight] : weights) {
-                result.push_back({ biome, weight / totalWeight });
+        for (const auto& s : kernel) {
+            int idx = getBiomeIndexAt(worldX + s.ox * actualRadius, worldZ + s.oz * actualRadius, rawNoise);
+            if (idx >= 0) {
+                weights[idx] += s.weight;
+                totalWeight += s.weight;
             }
         }
 
+        if (totalWeight <= 0.0f) {
+            int idx = getBiomeIndexAt(worldX, worldZ, rawNoise);
+            if (idx >= 0) result.push_back({ biomes[idx], 1.0f });
+            return result;
+        }
+
+        const float invTotal = 1.0f / totalWeight;
+        result.reserve(biomeCount);
+        for (size_t i = 0; i < biomeCount; ++i) {
+            if (weights[i] > 0.0f) {
+                result.push_back({ biomes[i], weights[i] * invTotal });
+            }
+        }
         return result;
     }
 
