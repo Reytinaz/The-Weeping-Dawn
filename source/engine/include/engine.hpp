@@ -6,12 +6,19 @@
 #include "renderer.hpp"
 #include "worldManager.hpp"
 #include "dimensionManager.hpp"
-#include "functional"
-#include "thread"
-#include "map"
+#include "settings.hpp"
+#include <functional>
+#include <thread>
+#include <map>
 #include <memory>
 
 #ifdef _WIN32
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
 	#include "windows.h"
 	#include "commctrl.h"
 	#include "psapi.h"
@@ -21,61 +28,53 @@ struct keyBindData {
 	sf::Keyboard::Key key;
 	std::function<void(Engine&)> func;
 };
-struct userSettings {
-	float mouse_sensivity = 0.4f;
-	float view_distance = 0.75f;
-	bool invert_y = false;
-	float gamma = 1.0f;
-	float texuresSize = 0.4f;
-	bool showHieararchy = false;
-	bool freeCameraEnabled = false;
-};
+
+class GameUI;
 
 class Engine {
 private:
-	// window content:
-
-	sf::RenderWindow* window;
+	sf::RenderWindow* window = nullptr;
 	sf::VideoMode vidMode;
 	sf::ContextSettings contSettings;
 	sf::Vector2i mousePos;
 	sf::Vector2f mouseWorldPos;
-	Renderer* renderer;
+	Renderer* renderer = nullptr;
 
 	#ifdef _WIN32
 		static LRESULT CALLBACK SubclassProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 		static const UINT_PTR SubclassId = 1;
 	#endif
 
-	bool clickedOnText = false;
-	bool canClick = true;
 	bool inWindow = false;
-	bool mouseUnlocked = false;
+	bool mouseUnlocked = true;
+	bool mouseLookInitialized = false;
 	bool debugEnabled = false;
-
-	std::unordered_map<Instance*, bool> expanded;
-
-	// application variables:
 
 	std::vector<keyBindData> keyBinds;
 	std::shared_ptr<Character> character;
 	std::vector<std::thread> threads;
 	sf::Clock clock;
-	float deltaTime;
+	float deltaTime = 1.0f / 60.0f;
 	int currentSeed = 12345;
 	std::unordered_map<std::string, std::shared_ptr<Object3D>> modelCache;
 	std::unique_ptr<ChunkManager> ownedChunkManager;
 	std::unique_ptr<Physics> ownedPhysics;
-
-	// private funtioncs:
+	sf::Font uiFont;
+	std::unique_ptr<GameUI> ownedUI;
 
 	void initVariables();
 	void initWindow();
 	void initOpenGL() const;
+	void initUI();
 	void prepareObject3D(std::shared_ptr<Object3D> obj);
+	void updateCameraAndLook();
+
 public:
 	Engine();
 	~Engine();
+
+	Engine(const Engine&) = delete;
+	Engine& operator=(const Engine&) = delete;
 
 	std::string username;
 	userSettings usrSettings;
@@ -87,7 +86,7 @@ public:
 	std::vector<std::shared_ptr<Object3D>> globalIgnoreList;
 	std::string selectedWorld = "";
 
-	bool inMenu = false;
+	bool inMenu = true;
 	bool paused = false;
 
 	void update();
@@ -104,9 +103,15 @@ public:
 	void createThread(const std::function<void(Engine& engine)>& func);
 	void setCharacter(std::shared_ptr<Character> character);
 	void setCharacter();
+	std::shared_ptr<Character> getCharacter() const { return character; }
+
 	void setMouseCursorGrabbed(bool value);
 	void setMouseUnlocked(bool value);
-	void setMouseCursorVisible(bool value); 
+	bool isMouseUnlocked() const { return mouseUnlocked; }
+	void setMouseCursorVisible(bool value);
+	void applySettings();
+	void returnToMenu(bool saveCurrentWorld = true);
+
 	void registerInstance(std::shared_ptr<Instance> instance, bool save = true);
 	void unregisterInstance(std::shared_ptr<Instance> instance);
 	void pushObj3D(std::shared_ptr<Object3D> obj, bool save = true);
@@ -123,12 +128,16 @@ public:
 	size_t getAvailableStackSpace();
 	size_t getMemoryUsageBytes() const;
 	const float getDeltaTime() const;
+	sf::Vector2u getWindowSize() const;
 	std::shared_ptr<Camera>& getMainCamera();
 	Renderer& getRenderer();
+	GameUI* getUI() const { return ownedUI.get(); }
+	const sf::Font& getUIFont() const { return uiFont; }
+	bool isInGame() const;
 	const bool isRunning() const;
 	const bool isDebuging() const;
-	float degToRad(float degrees);
-	float radToDeg(float radians);
+	float degToRad(float degrees) const;
+	float radToDeg(float radians) const;
 	void setDebugMode(bool b);
 	void exit();
 };

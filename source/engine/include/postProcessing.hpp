@@ -4,13 +4,13 @@
 #include "shader.hpp"
 
 struct GodRayParams {
-    Vector2 screenPos;      // пїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅ [0,1]
-    Vector3 color;          // пїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅ
-    float exposure;         // пїЅпїЅпїЅпїЅпїЅпїЅпїЅ
-    float decay;            // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
-    float density;          // пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅ
-    float weight;           // пїЅпїЅпїЅ
-    float size;             // пїЅпїЅпїЅпїЅпїЅпїЅ пїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅпїЅ
+    Vector2 screenPos;      // позиция на экране [0,1]
+    Vector3 color;          // цвет лучей
+    float exposure;         // яркость
+    float decay;            // затухание
+    float density;          // плотность сэмплов
+    float weight;           // вес
+    float size;             // размер источника
 };
 
 class PostProcess {

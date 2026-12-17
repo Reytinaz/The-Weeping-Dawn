@@ -18,6 +18,14 @@
 using json = nlohmann::json;
 class Engine;
 
+struct WorldInfo {
+    std::string id;
+    std::string name;
+    std::string path;
+    int seed = 0;
+    int version = 1;
+};
+
 class WorldManager {
 public:
     WorldManager() = default;
@@ -44,6 +52,8 @@ public:
 
     int getWorldSeed(const std::string& filepath);
     std::string getWorldName(const std::string& filepath);
+    std::vector<WorldInfo> listWorlds(const std::string& dir = "assets/data/worlds") const;
+    bool deleteWorld(const std::string& filepath, const std::string& worldsRoot = "assets/data/worlds");
 
 private:
     struct CachedChunk {

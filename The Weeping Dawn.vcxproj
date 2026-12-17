@@ -155,16 +155,21 @@
     <ClCompile Include="source\engine\instances\InstanceUI.cpp" />
     <ClCompile Include="source\engine\instances\Object3D.cpp" />
     <ClCompile Include="source\engine\instances\Text.cpp" />
+    <ClCompile Include="source\engine\instances\UIWidgets.cpp" />
     <ClCompile Include="source\engine\src\camera.cpp" />
     <ClCompile Include="source\engine\src\chunkManager.cpp" />
     <ClCompile Include="source\engine\src\dimensionManager.cpp" />
     <ClCompile Include="source\engine\src\engine.cpp" />
+    <ClCompile Include="source\engine\src\gameUI.cpp" />
     <ClCompile Include="source\engine\src\Image.cpp" />
+    <ClCompile Include="source\engine\src\lightManager.cpp" />
     <ClCompile Include="source\engine\src\matrix4.cpp" />
     <ClCompile Include="source\engine\src\physics.cpp" />
     <ClCompile Include="source\engine\src\postProcessing.cpp" />
     <ClCompile Include="source\engine\src\renderer.cpp" />
+    <ClCompile Include="source\engine\src\rendererShaders.cpp" />
     <ClCompile Include="source\engine\src\sceneManager.cpp" />
+    <ClCompile Include="source\engine\src\settings.cpp" />
     <ClCompile Include="source\engine\src\shader.cpp" />
     <ClCompile Include="source\engine\src\shadowMap.cpp" />
     <ClCompile Include="source\engine\src\skybox.cpp" />
@@ -180,17 +185,22 @@
   <ItemGroup>
     <ClInclude Include="source\engine\include\biome.hpp" />
     <ClInclude Include="source\engine\include\camera.hpp" />
+    <ClInclude Include="source\engine\include\chunk.hpp" />
     <ClInclude Include="source\engine\include\chunkManager.hpp" />
     <ClInclude Include="source\engine\include\dimensionManager.hpp" />
     <ClInclude Include="source\engine\include\engine.hpp" />
+    <ClInclude Include="source\engine\include\gameUI.hpp" />
     <ClInclude Include="source\engine\include\Image.hpp" />
     <ClInclude Include="source\engine\include\InstanceUI.hpp" />
+    <ClInclude Include="source\engine\include\lightManager.hpp" />
     <ClInclude Include="source\engine\include\material.hpp" />
     <ClInclude Include="source\engine\include\matrix4.hpp" />
     <ClInclude Include="source\engine\include\physics.hpp" />
     <ClInclude Include="source\engine\include\postProcessing.hpp" />
     <ClInclude Include="source\engine\include\renderer.hpp" />
+    <ClInclude Include="source\engine\include\rendererShaders.hpp" />
     <ClInclude Include="source\engine\include\sceneManager.hpp" />
+    <ClInclude Include="source\engine\include\settings.hpp" />
     <ClInclude Include="source\engine\include\shader.hpp" />
     <ClInclude Include="source\engine\include\shadowMap.hpp" />
     <ClInclude Include="source\engine\include\skybox.hpp" />
@@ -209,6 +219,7 @@
     <ClInclude Include="source\engine\instances\instance.hpp" />
     <ClInclude Include="source\engine\instances\Object3D.hpp" />
     <ClInclude Include="source\engine\instances\Text.hpp" />
+    <ClInclude Include="source\engine\instances\UIWidgets.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

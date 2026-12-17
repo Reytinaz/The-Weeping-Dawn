@@ -1,7 +1,10 @@
 #include "targetArch.hpp"
 #include "engine.hpp"
+#include "gameUI.hpp"
 #include "glad.h"
-#include "sstream"
+#include <algorithm>
+#include <cmath>
+#include <sstream>
 #ifdef _WIN32
 	#include <basetsd.h>
 	#include <processthreadsapi.h>
@@ -14,7 +17,7 @@
 #ifdef _WIN32
 	LRESULT CALLBACK Engine::SubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 		UINT_PTR subclassId, DWORD_PTR refData) {
-		Engine* engine = (Engine*)refData;
+		Engine* engine = reinterpret_cast<Engine*>(refData);
 		switch (msg) {
 		case WM_SYSCOMMAND:
 			if (wParam == SC_RESTORE || wParam == SC_MINIMIZE)
@@ -27,7 +30,7 @@
 		case WM_SIZING:
 			return TRUE;
 		case WM_CLOSE:
-			engine->window->close();
+			if (engine && engine->window) engine->window->close();
 			return 0;
 		}
 		return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -41,15 +44,19 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 	Matrix4 proj = camera.getProjectionMatrix();
 	Matrix4 transform = obj->getTransform();
 
+	// Match Physics::extractOBB (colliders follow Object3D::scale; modelScale is visual-only).
+	const Vector3 bMin(-0.5f, -0.5f, -0.5f);
+	const Vector3 bMax(0.5f, 0.5f, 0.5f);
+
 	Vector3 localCorners[8] = {
-		Vector3(-0.5f, -0.5f, -0.5f),
-		Vector3(0.5f, -0.5f, -0.5f),
-		Vector3(0.5f, -0.5f,  0.5f),
-		Vector3(-0.5f, -0.5f,  0.5f),
-		Vector3(-0.5f,  0.5f, -0.5f),
-		Vector3(0.5f,  0.5f, -0.5f),
-		Vector3(0.5f,  0.5f,  0.5f),
-		Vector3(-0.5f,  0.5f,  0.5f)
+		Vector3(bMin.x, bMin.y, bMin.z),
+		Vector3(bMax.x, bMin.y, bMin.z),
+		Vector3(bMax.x, bMin.y, bMax.z),
+		Vector3(bMin.x, bMin.y, bMax.z),
+		Vector3(bMin.x, bMax.y, bMin.z),
+		Vector3(bMax.x, bMax.y, bMin.z),
+		Vector3(bMax.x, bMax.y, bMax.z),
+		Vector3(bMin.x, bMax.y, bMax.z)
 	};
 
 	Vector3 worldCorners[8];
@@ -57,21 +64,18 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 		worldCorners[i] = transform * localCorners[i];
 	}
 
-	int edges[12][2] = {
+	static constexpr int edges[12][2] = {
 		{0,1}, {1,2}, {2,3}, {3,0},
 		{4,5}, {5,6}, {6,7}, {7,4},
 		{0,4}, {1,5}, {2,6}, {3,7}
 	};
 
-	GLboolean depthTestEnabled;
+	GLboolean depthTestEnabled = GL_TRUE;
 	glGetBooleanv(GL_DEPTH_TEST, &depthTestEnabled);
-	GLint prevProgram;
+	GLint prevProgram = 0;
 	glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-	GLint prevViewport[4];
-	glGetIntegerv(GL_VIEWPORT, prevViewport);
 
 	glUseProgram(0);
-
 	glMatrixMode(GL_PROJECTION);
 	glPushMatrix();
 	glLoadMatrixf(proj.ptr());
@@ -83,8 +87,10 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 	glDisable(GL_DEPTH_TEST);
 
 	glBegin(GL_LINES);
-	glColor3f(1.0f, 0.0f, 0.0f);
-	for (auto& edge : edges) {
+	if (obj->isStatic) glColor3f(0.35f, 0.75f, 1.0f);
+	else if (obj->isSleeping) glColor3f(0.45f, 0.95f, 0.55f);
+	else glColor3f(1.0f, 0.35f, 0.25f);
+	for (const auto& edge : edges) {
 		glVertex3f(worldCorners[edge[0]].x, worldCorners[edge[0]].y, worldCorners[edge[0]].z);
 		glVertex3f(worldCorners[edge[1]].x, worldCorners[edge[1]].y, worldCorners[edge[1]].z);
 	}
@@ -92,9 +98,8 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 
 	glPointSize(5.0f);
 	glBegin(GL_POINTS);
-	glColor3f(1.0f, 1.0f, 0.0f);
-
-	Vector3 centerFromMatrix = transform * Vector3(0, 0, 0);
+	glColor3f(1.0f, 0.9f, 0.25f);
+	Vector3 centerFromMatrix = transform * Vector3(0.0f, 0.0f, 0.0f);
 	glVertex3f(centerFromMatrix.x, centerFromMatrix.y, centerFromMatrix.z);
 	glEnd();
 
@@ -106,21 +111,27 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 	glPopMatrix();
 	glMatrixMode(GL_MODELVIEW);
 
-	if (prevProgram) glUseProgram(prevProgram);
+	if (prevProgram) glUseProgram(static_cast<GLuint>(prevProgram));
 }
 
 void Engine::initVariables() {
-	this->window = nullptr;
-	this->contSettings.depthBits = 24;
-	this->contSettings.sRgbCapable = false;
-	this->contSettings.stencilBits = 8;
-	this->contSettings.antiAliasingLevel = 2;
-	this->contSettings.majorVersion = 3;
-	this->contSettings.minorVersion = 3;
-	this->usrSettings = userSettings();
-	this->renderer = new Renderer(vidMode.getDesktopMode().size.x, vidMode.getDesktopMode().size.y);
-	this->renderer->camera = std::make_shared<Camera>();
-	std::filesystem::current_path(getExecutablePath());
+	std::error_code ec;
+	std::filesystem::current_path(getExecutablePath(), ec);
+
+	window = nullptr;
+	contSettings.depthBits = 24;
+	contSettings.sRgbCapable = false;
+	contSettings.stencilBits = 8;
+	contSettings.antiAliasingLevel = 2;
+	contSettings.majorVersion = 3;
+	contSettings.minorVersion = 3;
+
+	usrSettings.resetDefaults();
+	usrSettings.load();
+
+	const auto desktop = sf::VideoMode::getDesktopMode();
+	renderer = new Renderer(static_cast<int>(desktop.size.x), static_cast<int>(desktop.size.y));
+	renderer->camera = std::make_shared<Camera>();
 }
 
 void Engine::initWindow() {
@@ -129,20 +140,22 @@ void Engine::initWindow() {
 	#ifdef _WIN32
 		RECT workArea;
 		SystemParametersInfo(SPI_GETWORKAREA, 0, &workArea, 0);
-		winSize = sf::Vector2u(workArea.right - workArea.left, workArea.bottom - workArea.top);
-		sf::Vector2i winPos(workArea.left, workArea.top);
+		winSize = sf::Vector2u(
+			static_cast<unsigned int>(std::max<LONG>(640, workArea.right - workArea.left)),
+			static_cast<unsigned int>(std::max<LONG>(480, workArea.bottom - workArea.top))
+		);
 	#else
-		winSize = sf::Vector2u(vidMode.getDesktopMode().size.x, vidMode.getDesktopMode().size.y);
+		winSize = sf::VideoMode::getDesktopMode().size;
 	#endif
 
 	window = new sf::RenderWindow(sf::VideoMode(winSize), "The Weeping Dawn",
 		sf::Style::Default,
 		sf::State::Windowed,
 		contSettings);
-	window->setFramerateLimit(60);
-	window->setVerticalSyncEnabled(true);
-	if (!window->setActive(true))
+
+	if (!window->setActive(true)) {
 		std::cout << "Failed to activate the Window" << std::endl;
+	}
 
 	#ifdef _WIN32
 		HWND hwnd = window->getNativeHandle();
@@ -155,7 +168,7 @@ void Engine::initWindow() {
 
 		HMENU sysMenu = GetSystemMenu(hwnd, FALSE);
 		RemoveMenu(sysMenu, SC_MAXIMIZE, MF_BYCOMMAND);
-		SetWindowSubclass(hwnd, SubclassProc, SubclassId, (DWORD_PTR)this);
+		SetWindowSubclass(hwnd, SubclassProc, SubclassId, reinterpret_cast<DWORD_PTR>(this));
 
 		int clientW = workArea.right - workArea.left;
 		int clientH = workArea.bottom - workArea.top;
@@ -170,8 +183,12 @@ void Engine::initWindow() {
 		SetWindowPos(hwnd, HWND_TOP, posX, posY, fullW, fullH, SWP_NOZORDER);
 		RECT clientRect;
 		GetClientRect(hwnd, &clientRect);
-		window->setSize(sf::Vector2u(clientRect.right - clientRect.left,
-			clientRect.bottom - clientRect.top));
+		sf::Vector2u actualSize(
+			static_cast<unsigned int>(std::max<LONG>(1, clientRect.right - clientRect.left)),
+			static_cast<unsigned int>(std::max<LONG>(1, clientRect.bottom - clientRect.top))
+		);
+		window->setSize(actualSize);
+		window->setView(sf::View(sf::FloatRect(sf::Vector2f(0.f, 0.f), static_cast<sf::Vector2f>(actualSize))));
 	#endif
 }
 
@@ -180,27 +197,40 @@ void Engine::initOpenGL() const {
 	if (!window->setActive(true)) {
 		std::cout << "Failed to activate OpenGL context!" << std::endl;
 	}
-	if (!gladLoadGLLoader((GLADloadproc)sf::Context::getFunction)) {
+	if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(sf::Context::getFunction))) {
 		std::cout << "GLAD initialization FAILED!" << std::endl;
 		return;
 	}
 	std::cout << "GLAD initialized successfully" << std::endl;
-	const char* version = (const char*)glGetString(GL_VERSION);
-	if (version) {
-		std::cout << "OpenGL Version: " << version << std::endl;
-	}
-	else {
-		std::cout << "OpenGL Version: NULL (glGetString failed)" << std::endl;
-	}
+	const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+	std::cout << "OpenGL Version: " << (version ? version : "NULL") << std::endl;
 	if (!renderer->init()) {
 		std::cerr << "Failed to initialize renderer" << std::endl;
 	}
+}
+
+void Engine::initUI() {
+	uiFont = loadFont("assets/fonts/tuffy.ttf");
+	ownedUI = std::make_unique<GameUI>(*this, uiFont);
+	ownedUI->init();
+
+	bindKey(sf::Keyboard::Key::F5, [](Engine& eng) {
+		if (eng.ownedUI) eng.ownedUI->toggleDebug();
+	});
+	bindKey(sf::Keyboard::Key::Z, [](Engine& eng) {
+		if (eng.ownedUI) eng.ownedUI->toggleMouseUnlock();
+	});
+	bindKey(sf::Keyboard::Key::Escape, [](Engine& eng) {
+		if (eng.ownedUI) eng.ownedUI->handleEscape();
+	});
 }
 
 Engine::Engine() {
 	initVariables();
 	initWindow();
 	initOpenGL();
+	applySettings();
+	initUI();
 }
 
 Engine::~Engine() {
@@ -211,6 +241,7 @@ Engine::~Engine() {
 	for (auto& t : threads) {
 		if (t.joinable()) t.join();
 	}
+	ownedUI.reset();
 	if (scene.workspace) {
 		scene.workspace->removeAll();
 	}
@@ -229,6 +260,7 @@ Engine::~Engine() {
 	modelCache.clear();
 	delete renderer;
 	renderer = nullptr;
+	uiFont = sf::Font{};
 	#ifdef _WIN32
 		if (window) {
 			HWND hwnd = window->getNativeHandle();
@@ -241,188 +273,265 @@ Engine::~Engine() {
 	window = nullptr;
 }
 
+void Engine::applySettings() {
+	usrSettings.clamp();
+	if (window) {
+		window->setVerticalSyncEnabled(usrSettings.vsync);
+		window->setFramerateLimit(usrSettings.vsync ? 0u : static_cast<unsigned int>(usrSettings.fpsLimit));
+		const sf::Vector2u sz = window->getSize();
+		if (renderer && sz.x > 0 && sz.y > 0) {
+			renderer->setSize(static_cast<int>(sz.x), static_cast<int>(sz.y));
+		}
+	}
+	if (renderer) {
+		renderer->setShadowsEnabled(usrSettings.shadowsEnabled);
+		if (renderer->camera) {
+			renderer->camera->fov = degToRad(usrSettings.fov);
+			if (debugEnabled && usrSettings.freeCameraEnabled) {
+				renderer->camera->cameraType = CameraType::FREECAM;
+			}
+			else if (renderer->camera->cameraType == CameraType::FREECAM && !usrSettings.freeCameraEnabled) {
+				renderer->camera->cameraType = CameraType::FIRST_PERSON;
+			}
+		}
+	}
+}
+
+void Engine::returnToMenu(bool saveCurrentWorld) {
+	if (saveCurrentWorld && !currentWorldPath.empty() && !dimensions.empty()) {
+		worldManagment.save(currentWorldPath, dimensions);
+	}
+	worldManagment.flushPendingSaves();
+	clearWorld();
+	if (ownedChunkManager) {
+		ownedChunkManager->shutdown();
+	}
+	if (currentDimension) {
+		currentDimension->chunkManager = nullptr;
+		currentDimension->physics = nullptr;
+	}
+	currentDimension.reset();
+	if (renderer) {
+		renderer->setChunkManager(nullptr);
+		renderer->setCurrentDimension(nullptr);
+		if (renderer->camera) {
+			renderer->camera->cameraType = CameraType::FIRST_PERSON;
+		}
+	}
+	ownedChunkManager.reset();
+	ownedPhysics.reset();
+	dimensions.clear();
+	currentWorldPath.clear();
+	worldManagment.clearCache();
+
+	paused = false;
+	inMenu = true;
+	debugEnabled = false;
+	setMouseUnlocked(true);
+	setMouseCursorVisible(true);
+	setMouseCursorGrabbed(false);
+}
+
 void Engine::update() {
+	if (!window || !renderer) return;
 	mousePos = sf::Mouse::getPosition(*window);
 	mouseWorldPos = window->mapPixelToCoords(mousePos);
-	deltaTime = clock.restart().asSeconds();
+	deltaTime = std::clamp(clock.restart().asSeconds(), 1e-5f, 0.1f);
 	inWindow = window->hasFocus();
-	if (currentDimension && currentDimension->chunkManager && currentDimension->physics) {
+
+	if (currentDimension && currentDimension->chunkManager) {
 		currentDimension->chunkManager->update(renderer->camera->position, usrSettings.view_distance);
-		currentDimension->physics->update(deltaTime);
 	}
-	if (character) {
-		character->update(deltaTime);
-		inMenu = false;
-	} else inMenu = true;
-	if (renderer->camera) renderer->camera->updateVectorsFromView();
+
+	if (!paused) {
+		if (character) {
+			character->update(deltaTime);
+		}
+		if (currentDimension && currentDimension->physics) {
+			currentDimension->physics->update(deltaTime);
+		}
+	}
+	else if (character) {
+		character->resetInput();
+	}
+
+	inMenu = (character == nullptr);
+	if (renderer->camera) {
+		if (character && !paused && renderer->camera->cameraType == CameraType::FIRST_PERSON) {
+			renderer->camera->position = character->position + character->cameraOffset;
+		}
+		renderer->camera->updateVectorsFromView();
+	}
 	renderer->setDebug(debugEnabled);
 }
 
 void Engine::render() {
+	if (!window || !renderer) return;
 	window->clear();
 	renderer->clear();
-	auto objects = scene.collect3DObjects();
-	auto lights = scene.collectLights();
-	renderer->render(objects, lights, usrSettings.view_distance, usrSettings.gamma);
-	if (currentDimension) currentDimension->renderSkybox(renderer->camera);
-	if (debugEnabled) {
-		for (auto& obj : objects) {
-			renderBoundingBox(obj, *renderer->camera);
+	if (currentDimension) {
+		auto objects = scene.collect3DObjects();
+		auto lights = scene.collectLights();
+		renderer->render(objects, lights, usrSettings.view_distance, usrSettings.gamma);
+		currentDimension->renderSkybox(renderer->camera);
+		if (debugEnabled) {
+			for (const auto& obj : objects) {
+				renderBoundingBox(obj, *renderer->camera);
+			}
 		}
 	}
 	window->pushGLStates();
 	window->resetGLStates();
 	scene.renderInterface(*window);
-	if (debugEnabled && usrSettings.showHieararchy) renderHierarchy();
+	if (debugEnabled && usrSettings.showHieararchy && !inMenu) {
+		renderHierarchy();
+	}
 	window->popGLStates();
 	window->display();
 }
 
+void Engine::updateCameraAndLook() {
+	if (!window || !renderer || !renderer->camera) return;
+	if (paused || inMenu || !inWindow) {
+		mouseLookInitialized = false;
+		return;
+	}
+
+	auto applyMouseLook = [&](float scaleFactor) {
+		if (mouseUnlocked) {
+			mouseLookInitialized = false;
+			return;
+		}
+		const sf::Vector2u sz = window->getSize();
+		if (sz.x < 4 || sz.y < 4) return;
+		const sf::Vector2i center(static_cast<int>(sz.x / 2), static_cast<int>(sz.y / 2));
+
+		if (!mouseLookInitialized) {
+			sf::Mouse::setPosition(center, *window);
+			mouseLookInitialized = true;
+			return;
+		}
+
+		const sf::Vector2i currentMouse = sf::Mouse::getPosition(*window);
+		const sf::Vector2i delta = currentMouse - center;
+		if (delta.x != 0 || delta.y != 0) {
+			const float sensitivity = usrSettings.mouse_sensivity * scaleFactor;
+			constexpr float maxPitch = 1.5f;
+			renderer->camera->rotation.x += static_cast<float>(delta.y) * sensitivity * (usrSettings.invert_y ? -1.0f : 1.0f);
+			renderer->camera->rotation.x = std::clamp(renderer->camera->rotation.x, -maxPitch, maxPitch);
+			renderer->camera->rotation.y -= static_cast<float>(delta.x) * sensitivity;
+			sf::Mouse::setPosition(center, *window);
+		}
+	};
+
+	if (renderer->camera->cameraType == CameraType::FIRST_PERSON) {
+		if (character) {
+			applyMouseLook(0.008f);
+			renderer->camera->position = character->position + character->cameraOffset;
+			character->rotation.y = renderer->camera->rotation.y;
+		}
+	}
+	else if (renderer->camera->cameraType == CameraType::FREECAM) {
+		if (character) {
+			character->resetInput();
+		}
+		applyMouseLook(0.008f);
+
+		float speed = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift) ? 24.0f : 8.0f;
+		Vector3 moveDir(0.0f, 0.0f, 0.0f);
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::W)) moveDir += renderer->camera->forward();
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::S)) moveDir -= renderer->camera->forward();
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::A)) moveDir += renderer->camera->right();
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::D)) moveDir -= renderer->camera->right();
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::Space)) moveDir.y += 1.0f;
+		if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LControl)) moveDir.y -= 1.0f;
+		if (moveDir.lengthSquared() > 1e-6f) {
+			renderer->camera->position += moveDir.normalized() * (speed * deltaTime);
+		}
+	}
+}
+
 void Engine::logic() {
+	if (!window || !renderer) return;
+
 	while (const std::optional event = window->pollEvent()) {
 		if (event->is<sf::Event::Closed>()) {
 			window->close();
+			return;
 		}
-		if (!paused) {
-			if (renderer->camera->cameraType == CameraType::FIRST_PERSON) {
-				if (inWindow && character) {
-					if (!mouseUnlocked) {
-						const sf::Vector2i& mousePos = sf::Mouse::getPosition();
-						const sf::Vector2i center(window->getSize().x / 2, window->getSize().y / 2);
-						const sf::Vector2i& delta = mousePos - center;
 
-						float sensitivity = usrSettings.mouse_sensivity * 0.025f;
-						const float maxPitch = 1.5f;
-						renderer->camera->rotation.x += delta.y * sensitivity * (usrSettings.invert_y ? -1 : 1);
-						renderer->camera->rotation.x = std::max(-maxPitch, std::min(maxPitch, renderer->camera->rotation.x));
-						renderer->camera->rotation.y -= delta.x * sensitivity;
+		if (const auto* resized = event->getIf<sf::Event::Resized>()) {
+			if (resized->size.x > 0 && resized->size.y > 0) {
+				window->setView(sf::View(sf::FloatRect(
+					sf::Vector2f(0.0f, 0.0f),
+					sf::Vector2f(static_cast<float>(resized->size.x), static_cast<float>(resized->size.y))
+				)));
+				renderer->setSize(static_cast<int>(resized->size.x), static_cast<int>(resized->size.y));
+			}
+			continue;
+		}
 
-						sf::Mouse::setPosition(center, *this->window);
-					}
-					renderer->camera->position = character->position + character->cameraOffset;
-					character->rotation.y = renderer->camera->rotation.y;
-				}
-				if (this->inWindow && this->character) {
-					if (event->is<sf::Event::KeyPressed>()) {
-						switch (event->getIf<sf::Event::KeyPressed>()->code) {
-						case sf::Keyboard::Key::W: character->handleInput(CharacterInput::FORWARD, false); break;
-						case sf::Keyboard::Key::S: character->handleInput(CharacterInput::BACKWARD, false); break;
-						case sf::Keyboard::Key::A:character->handleInput(CharacterInput::LEFT, false); break;
-						case sf::Keyboard::Key::D: character->handleInput(CharacterInput::RIGHT, false); break;
-						case sf::Keyboard::Key::Space: character->handleInput(CharacterInput::JUMP, false); break;
-						case sf::Keyboard::Key::LShift: character->handleInput(CharacterInput::RUN, false); break;
-						case sf::Keyboard::Key::LControl: character->handleInput(CharacterInput::CROUCH, false); break;
-						}
-					}
-					if (event->is<sf::Event::KeyReleased>()) {
-						switch (event->getIf<sf::Event::KeyReleased>()->code) {
-						case sf::Keyboard::Key::W: character->handleInput(CharacterInput::FORWARD, true); break;
-						case sf::Keyboard::Key::S: character->handleInput(CharacterInput::BACKWARD, true); break;
-						case sf::Keyboard::Key::A:character->handleInput(CharacterInput::LEFT, true); break;
-						case sf::Keyboard::Key::D: character->handleInput(CharacterInput::RIGHT, true); break;
-						case sf::Keyboard::Key::Space: character->handleInput(CharacterInput::JUMP, true); break;
-						case sf::Keyboard::Key::LShift: character->handleInput(CharacterInput::RUN, true); break;
-						case sf::Keyboard::Key::LControl: character->handleInput(CharacterInput::CROUCH, true); break;
-						}
-					}
+		if (event->is<sf::Event::FocusLost>()) {
+			mouseLookInitialized = false;
+			if (character) character->resetInput();
+		}
+
+		const bool uiActive = inMenu || paused || mouseUnlocked;
+		const bool isKeyEvent = event->is<sf::Event::KeyPressed>() || event->is<sf::Event::KeyReleased>() || event->is<sf::Event::TextEntered>();
+		bool consumedByUI = false;
+		if (uiActive || (isKeyEvent && scene.hasFocusedInput())) {
+			consumedByUI = scene.handleInterfaceEvent(*event, *window, *this);
+		}
+
+		const bool textFocused = scene.hasFocusedInput();
+
+		if (!paused && !inMenu && !textFocused && inWindow && character &&
+			renderer->camera->cameraType == CameraType::FIRST_PERSON) {
+			if (const auto* kp = event->getIf<sf::Event::KeyPressed>()) {
+				switch (kp->code) {
+				case sf::Keyboard::Key::W: character->handleInput(CharacterInput::FORWARD, false); break;
+				case sf::Keyboard::Key::S: character->handleInput(CharacterInput::BACKWARD, false); break;
+				case sf::Keyboard::Key::A: character->handleInput(CharacterInput::LEFT, false); break;
+				case sf::Keyboard::Key::D: character->handleInput(CharacterInput::RIGHT, false); break;
+				case sf::Keyboard::Key::Space: character->handleInput(CharacterInput::JUMP, false); break;
+				case sf::Keyboard::Key::LShift: character->handleInput(CharacterInput::RUN, false); break;
+				case sf::Keyboard::Key::LControl: character->handleInput(CharacterInput::CROUCH, false); break;
+				default: break;
 				}
 			}
-			
-			else if (renderer->camera->cameraType == CameraType::FREECAM) {
-				character->handleInput(CharacterInput::FORWARD, true);
-				character->handleInput(CharacterInput::BACKWARD, true);
-				character->handleInput(CharacterInput::LEFT, true);
-				character->handleInput(CharacterInput::RIGHT, true);
-				character->handleInput(CharacterInput::JUMP, true);
-				character->handleInput(CharacterInput::RUN, true);
-				character->handleInput(CharacterInput::CROUCH, true);
-
-				if (!mouseUnlocked) {
-					const sf::Vector2i& mousePos = sf::Mouse::getPosition();
-					const sf::Vector2i center(window->getSize().x / 2, window->getSize().y / 2);
-					const sf::Vector2i& delta = mousePos - center;
-					float sensitivity = usrSettings.mouse_sensivity * 0.01f;
-					const float maxPitch = 1.5f;
-					renderer->camera->rotation.x += delta.y * sensitivity * (usrSettings.invert_y ? -1 : 1);
-					renderer->camera->rotation.x = std::max(-maxPitch, std::min(maxPitch, renderer->camera->rotation.x));
-					renderer->camera->rotation.y -= delta.x * sensitivity;
-					sf::Mouse::setPosition(center, *this->window);
+			else if (const auto* kr = event->getIf<sf::Event::KeyReleased>()) {
+				switch (kr->code) {
+				case sf::Keyboard::Key::W: character->handleInput(CharacterInput::FORWARD, true); break;
+				case sf::Keyboard::Key::S: character->handleInput(CharacterInput::BACKWARD, true); break;
+				case sf::Keyboard::Key::A: character->handleInput(CharacterInput::LEFT, true); break;
+				case sf::Keyboard::Key::D: character->handleInput(CharacterInput::RIGHT, true); break;
+				case sf::Keyboard::Key::Space: character->handleInput(CharacterInput::JUMP, true); break;
+				case sf::Keyboard::Key::LShift: character->handleInput(CharacterInput::RUN, true); break;
+				case sf::Keyboard::Key::LControl: character->handleInput(CharacterInput::CROUCH, true); break;
+				default: break;
 				}
-
-				float speed = 5.0f * deltaTime;
-				Vector3 moveDir(0, 0, 0);
-				if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::W)) moveDir += renderer->camera->forward();
-				if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::S)) moveDir -= renderer->camera->forward();
-				if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::A)) moveDir += renderer->camera->right();
-				if (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::D)) moveDir -= renderer->camera->right();
-				moveDir.y = 0;
-				if (moveDir.length() > 0) {
-					moveDir = moveDir.normalized() * speed;
-				}
-				renderer->camera->position = renderer->camera->position + moveDir;
 			}
 		}
 
-		if (event->is<sf::Event::KeyReleased>()) {
-			for (auto& e : keyBinds) {
-				if (event->getIf<sf::Event::KeyReleased>()->code == e.key) e.func(*this);
-			}
-		}
-
-		if (event->is<sf::Event::MouseButtonReleased>()) {
-			sf::Vector2f mousePos = window->mapPixelToCoords(sf::Mouse::getPosition(*window));
-			std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
-				if (!node) return;
-				if (auto btn = std::dynamic_pointer_cast<Button>(node)) {
-					if (btn->isVisible() && btn->contains(mousePos, *window)) {
-						btn->onClick(*this, btn);
-					}
-				}
-				auto childrenCopy = node->children;
-				for (auto& child : childrenCopy) {
-					if (child) {
-						traverse(child);
-					}
-				}
-			};
-			traverse(scene.interface);
-		}
-		std::function<void(std::shared_ptr<Instance>)> traverse = [&](std::shared_ptr<Instance> node) {
-			if (!node) return;
-			if (auto btn = std::dynamic_pointer_cast<Button>(node)) {
-				if (btn->isVisible() && btn->contains(sf::Vector2f(static_cast<float>(mousePos.x), static_cast<float>(mousePos.y)), *window)) {
-					if (sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
-						btn->shape->setFillColor(btn->pressedColor);
-					}
-					else {
-						btn->shape->setFillColor(btn->hoverColor);
-					}
-				}
-				else {
-					btn->shape->setFillColor(btn->normalColor);
-				}
-			}
-			auto childrenCopy = node->children;
-			for (auto& child : childrenCopy) traverse(child);
-		};
-		traverse(scene.interface);
-		/*
-		// Text Box 2
-		if (this->clickedOnText) {
-			if (event->is<sf::Event::TextEntered>()) {
-				if (event->getIf<sf::Event::TextEntered>()->unicode < 128) {
-					if (event->getIf<sf::Event::TextEntered>()->unicode == 8) { // Backspace
-						if (!this->selectedText->text.getString().isEmpty()) {
-							this->selectedText->text.setString(this->selectedText->text.getString().substring(0, this->selectedText->text.getString().getSize() - 1));
-						}
-					}
-					else if (event->getIf<sf::Event::TextEntered>()->unicode < 128 && event->getIf<sf::Event::TextEntered>()->unicode != 13) {
-						this->selectedText->text.setString(this->selectedText->text.getString() + static_cast<char>(event->getIf<sf::Event::TextEntered>()->unicode));
+		if (const auto* kr = event->getIf<sf::Event::KeyReleased>()) {
+			if (!consumedByUI && !textFocused) {
+				auto bindsCopy = keyBinds;
+				for (const auto& e : bindsCopy) {
+					if (kr->code == e.key && e.func) {
+						e.func(*this);
 					}
 				}
 			}
 		}
-		*/
+	}
+
+	updateCameraAndLook();
+
+	if (inMenu || paused || mouseUnlocked) {
+		scene.updateInterfaceHover(mouseWorldPos, *window);
+	}
+	if (ownedUI) {
+		ownedUI->update(deltaTime);
 	}
 }
 
@@ -453,35 +562,48 @@ void Engine::bindKey(const sf::Keyboard::Key& key, const std::function<void(Engi
 
 void Engine::unbindKey(const sf::Keyboard::Key& key) {
 	keyBinds.erase(
-		remove_if(keyBinds.begin(), keyBinds.end(),
+		std::remove_if(keyBinds.begin(), keyBinds.end(),
 			[&](const keyBindData& s) { return s.key == key; }),
 		keyBinds.end());
 }
 
 sf::Font Engine::loadFont(const std::string& path) {
-	return sf::Font(path);
+	sf::Font font;
+	if (!font.openFromFile(path)) {
+		std::cerr << "Failed to load font: " << path << std::endl;
+	}
+	return font;
 }
 
 sf::Texture Engine::createTexture(const std::string& path) {
-	return sf::Texture(path);
+	sf::Texture tex;
+	if (!tex.loadFromFile(path)) {
+		std::cerr << "Failed to load texture: " << path << std::endl;
+	}
+	return tex;
 }
+
 void Engine::setCharacter(std::shared_ptr<Character> char1) {
-	character = char1;
+	character = std::move(char1);
 }
+
 void Engine::setCharacter() {
 	character.reset();
 }
 
 void Engine::setMouseCursorGrabbed(bool value) {
-	window->setMouseCursorGrabbed(value);
+	if (window) window->setMouseCursorGrabbed(value);
 }
 
 void Engine::setMouseUnlocked(bool value) {
-	mouseUnlocked = value;
+	if (mouseUnlocked != value) {
+		mouseUnlocked = value;
+		mouseLookInitialized = false;
+	}
 }
 
 void Engine::setMouseCursorVisible(bool value) {
-	window->setMouseCursorVisible(value);
+	if (window) window->setMouseCursorVisible(value);
 }
 
 void Engine::spawnCharacter() {
@@ -492,8 +614,9 @@ void Engine::spawnCharacter() {
 		player->m_params.walkSpeed = 4.0f;
 		player->m_params.runSpeed = 6.0f;
 		player->m_params.jumpForce = 9.0f;
-		player->restitution = 0.1f;
+		player->restitution = 0.0f;
 		player->friction = 0.1f;
+		player->lockRotation = true;
 		player->visible = false;
 		player->useGravity = true;
 		player->isStatic = false;
@@ -501,7 +624,8 @@ void Engine::spawnCharacter() {
 		player->mass = 1.0f;
 		player->m_camera = renderer->camera;
 		setCharacter(player);
-		pushObj3D(player);
+		pushObj3D(player, false);
+		inMenu = false;
 	}
 }
 
@@ -634,11 +758,11 @@ void Engine::pushObj3D(std::shared_ptr<Object3D> obj, bool save) {
 void Engine::renderHierarchy() {
 	if (!window) return;
 	const sf::Vector2u winSize = window->getSize();
-	const float panelWidth = 260.0f;
-	const float startX = std::max(10.0f, static_cast<float>(winSize.x) - panelWidth + 10.0f);
-	float startY = 10.0f;
-	const float lineHeight = 22.0f;
-	const float indent = 16.0f;
+	const float panelWidth = 280.0f;
+	const float startX = std::max(10.0f, static_cast<float>(winSize.x) - panelWidth + 12.0f);
+	float startY = 12.0f;
+	const float lineHeight = 19.0f;
+	const float indent = 14.0f;
 
 	static sf::Font font;
 	static bool fontAttempted = false;
@@ -649,38 +773,39 @@ void Engine::renderHierarchy() {
 	}
 
 	sf::RectangleShape background(sf::Vector2f(panelWidth, static_cast<float>(winSize.y)));
-	background.setFillColor(sf::Color(240, 240, 240, 210));
-	background.setPosition(sf::Vector2f(startX - 10.0f, 0.0f));
+	background.setFillColor(sf::Color(16, 15, 24, 218));
+	background.setOutlineColor(sf::Color(78, 70, 102, 220));
+	background.setOutlineThickness(1.0f);
+	background.setPosition(sf::Vector2f(startX - 12.0f, 0.0f));
 	window->draw(background);
 
 	if (!fontLoaded) return;
 
-	sf::Text title(font, L"Hierarchy", 20);
-	title.setFillColor(sf::Color::Yellow);
+	sf::Text title(font, "SCENE HIERARCHY", 15);
+	title.setFillColor(sf::Color(224, 168, 120));
 	title.setPosition(sf::Vector2f(startX, startY));
-	title.setOutlineThickness(1.f);
 	window->draw(title);
-	startY += lineHeight + 5.0f;
+	startY += lineHeight + 8.0f;
 
 	std::function<void(std::shared_ptr<Instance>, int depth)> drawNode =
 		[&](std::shared_ptr<Instance> node, int depth) {
-		if (!node || startY > static_cast<float>(winSize.y)) return;
-		std::stringstream ss;
+		if (!node || startY > static_cast<float>(winSize.y) - lineHeight) return;
+		std::ostringstream ss;
 		ss << (node->children.empty() ? "  " : "> ") << node->name
-			<< " (" << node->className << ")";
+			<< " [" << node->className << "]";
 
-		sf::Text text(font, ss.str(), 18);
-		text.setFillColor(sf::Color(50, 50, 50));
-		text.setPosition(sf::Vector2f(startX + depth * indent, startY));
+		sf::Text text(font, ss.str(), 14);
+		text.setFillColor(node->visible ? sf::Color(228, 224, 234) : sf::Color(126, 120, 140));
+		text.setPosition(sf::Vector2f(startX + static_cast<float>(depth) * indent, startY));
 		startY += lineHeight;
 		window->draw(text);
 
-		for (auto& child : node->children) {
+		for (const auto& child : node->children) {
 			drawNode(child, depth + 1);
 		}
 	};
-	drawNode(scene.interface, 0);
 	drawNode(scene.workspace, 0);
+	drawNode(scene.interface, 0);
 }
 
 void Engine::loadDimension(const std::string& name, unsigned int seed, std::shared_ptr<PerlinNoise> perlinNoise, ChunkManager& cm) {
@@ -745,7 +870,7 @@ bool Engine::loadWorld(const std::string& filename) {
 	worldManagment.clearCache();
 
 	int seed = worldManagment.getWorldSeed(filename);
-	auto perlinNoise = std::make_shared<PerlinNoise>(seed);
+	auto perlinNoise = std::make_shared<PerlinNoise>(static_cast<unsigned int>(seed));
 	auto chunkManager = std::make_unique<ChunkManager>(32, 1.0f, 20.0f, 0.5f);
 	std::map<std::string, std::shared_ptr<Dimension>> loadedDims;
 
@@ -763,11 +888,9 @@ bool Engine::loadWorld(const std::string& filename) {
 		loadDimension(dimensions.begin()->first, static_cast<unsigned int>(seed), perlinNoise, *ownedChunkManager);
 	}
 
-	std::cout << "World loaded successfuly!" << std::endl;
-
+	std::cout << "World loaded successfully!" << std::endl;
 	return true;
 }
-
 
 void Engine::clearWorld() {
 	character.reset();
@@ -791,16 +914,13 @@ void Engine::clearDimension(const Dimension& dimension) {
 }
 
 std::map<std::string, std::string> Engine::getWorldsList() const {
-	namespace fs = std::filesystem;
 	std::map<std::string, std::string> files;
-	fs::create_directory("assets/data/worlds");
-	for (const auto& entry : fs::directory_iterator("assets/data/worlds")) {
-		if (entry.is_regular_file() && entry.path().extension() == ".json") {
-			files.insert({ entry.path().stem().string(), entry.path().string()});
-		}
+	for (const auto& info : worldManagment.listWorlds("assets/data/worlds")) {
+		files.emplace(info.id, info.path);
 	}
 	return files;
 }
+
 std::shared_ptr<Object3D> Engine::getModel(const std::string& path) {
 	auto it = modelCache.find(path);
 	if (it != modelCache.end()) {
@@ -814,24 +934,22 @@ std::shared_ptr<Object3D> Engine::getModel(const std::string& path) {
 	modelCache[path] = nullptr;
 	return nullptr;
 }
+
 size_t Engine::getAvailableStackSpace() {
 	#ifdef _WIN32
 		ULONG_PTR lowLimit, highLimit;
 		GetCurrentThreadStackLimits(&lowLimit, &highLimit);
 		int stackVar;
 		ULONG_PTR currentStackPtr = reinterpret_cast<ULONG_PTR>(&stackVar);
-
-		size_t remainingSpace = currentStackPtr - lowLimit;
-
 		if (currentStackPtr < lowLimit || currentStackPtr > highLimit) {
-			std::cout << "Warning: Stack pointer is outside the expected limits" << std::endl;
+			return 0;
 		}
-
-		return remainingSpace;
+		return currentStackPtr - lowLimit;
 	#else
 		return 0;
 	#endif
 }
+
 size_t Engine::getMemoryUsageBytes() const {
 	#ifdef _WIN32
 		PROCESS_MEMORY_COUNTERS pmc;
@@ -843,30 +961,50 @@ size_t Engine::getMemoryUsageBytes() const {
 		return 0;
 	#endif
 }
+
 const float Engine::getDeltaTime() const {
 	return deltaTime;
 }
+
+sf::Vector2u Engine::getWindowSize() const {
+	return window ? window->getSize() : sf::Vector2u(1280, 720);
+}
+
 std::shared_ptr<Camera>& Engine::getMainCamera() {
 	return renderer->camera;
 }
+
 Renderer& Engine::getRenderer() {
 	return *renderer;
 }
+
 void Engine::exit() {
-	window->close();
+	if (window) window->close();
 }
+
+bool Engine::isInGame() const {
+	if (ownedUI) {
+		return ownedUI->getCurrentScreen() == MenuScreen::IN_GAME;
+	}
+	return !inMenu && !paused;
+}
+
 const bool Engine::isRunning() const {
-	return window->isOpen();
+	return window && window->isOpen();
 }
+
 const bool Engine::isDebuging() const {
 	return debugEnabled;
 }
-float Engine::degToRad(float degrees) {
-	return static_cast<float>(degrees * M_PI / 180.0f);
+
+float Engine::degToRad(float degrees) const {
+	return static_cast<float>(degrees * M_PI / 180.0);
 }
-float Engine::radToDeg(float radians) {
-	return static_cast<float>(radians * 180.0f / M_PI);
+
+float Engine::radToDeg(float radians) const {
+	return static_cast<float>(radians * 180.0 / M_PI);
 }
+
 void Engine::setDebugMode(bool b) {
 	debugEnabled = b;
 }

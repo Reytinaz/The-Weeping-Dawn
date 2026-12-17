@@ -118,6 +118,7 @@ static json lightToJson(const std::shared_ptr<SourceLight>& light) {
     j["quadratic"] = light->quadratic;
     j["cutOff"] = light->cutOff;
     j["outerCutOff"] = light->outerCutOff;
+    j["range"] = light->range;
 
     return j;
 }
@@ -166,6 +167,7 @@ static std::shared_ptr<SourceLight> jsonToLight(const json& j) {
     light->quadratic = j.value("quadratic", 0.2f);
     light->cutOff = j.value("cutOff", 12.5f);
     light->outerCutOff = j.value("outerCutOff", 15.0f);
+    light->range = j.value("range", 0.0f);
 
     return light;
 }
@@ -1160,5 +1162,87 @@ bool WorldManager::createNewWorld(const std::string& filename,
     }
 
     std::cout << "New world created: " << filename << std::endl;
+    return true;
+}
+
+std::vector<WorldInfo> WorldManager::listWorlds(const std::string& dir) const {
+    std::vector<WorldInfo> result;
+    std::error_code ec;
+    fs::path root(dir);
+    if (!fs::exists(root, ec)) {
+        fs::create_directories(root, ec);
+        return result;
+    }
+    if (!fs::is_directory(root, ec)) {
+        return result;
+    }
+
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") continue;
+
+        WorldInfo info;
+        info.id = entry.path().stem().string();
+        info.name = info.id;
+        info.path = entry.path().generic_string();
+        info.seed = 0;
+        info.version = 1;
+
+        std::ifstream file(entry.path());
+        if (file.is_open()) {
+            try {
+                json j;
+                file >> j;
+                if (j.is_object()) {
+                    info.name = j.value("name", info.id);
+                    info.seed = j.value("seed", 0);
+                    info.version = j.value("version", 1);
+                }
+            }
+            catch (...) {
+                // Keep fallback filename metadata for unreadable saves.
+            }
+        }
+        result.push_back(std::move(info));
+    }
+
+    std::sort(result.begin(), result.end(), [](const WorldInfo& a, const WorldInfo& b) {
+        return a.name < b.name;
+    });
+    return result;
+}
+
+bool WorldManager::deleteWorld(const std::string& filepath, const std::string& worldsRoot) {
+    if (filepath.empty() || worldsRoot.empty()) return false;
+
+    std::error_code ec;
+    fs::path rootAbs = fs::weakly_canonical(fs::path(worldsRoot), ec);
+    if (ec || rootAbs.empty()) return false;
+
+    fs::path rawTarget(filepath);
+    if (rawTarget.extension() != ".json") return false;
+    for (const auto& part : rawTarget) {
+        if (part == "..") return false;
+    }
+
+    fs::path targetAbs = fs::weakly_canonical(rawTarget, ec);
+    if (ec || targetAbs.empty() || targetAbs == rootAbs) return false;
+
+    // Ensure target stays strictly inside worldsRoot (direct child .json file).
+    if (targetAbs.parent_path() != rootAbs) return false;
+    if (!fs::exists(targetAbs, ec) || !fs::is_regular_file(targetAbs, ec)) return false;
+
+    flushPendingSaves();
+    clearCache(filepath);
+
+    fs::remove(targetAbs, ec);
+    if (ec) return false;
+
+    fs::path chunksDir = rootAbs / (targetAbs.stem().string() + "_chunks");
+    std::error_code dirEc;
+    if (fs::exists(chunksDir, dirEc) && fs::is_directory(chunksDir, dirEc)) {
+        fs::remove_all(chunksDir, dirEc);
+    }
+
     return true;
 }

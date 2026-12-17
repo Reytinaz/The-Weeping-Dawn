@@ -1,4 +1,4 @@
-#include "camera.hpp"
+﻿#include "camera.hpp"
 
 Camera::Camera(float aspect)
     : position(0, 2, 10), rotation(0, 0, 0),

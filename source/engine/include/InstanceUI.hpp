@@ -8,8 +8,13 @@ public:
     sf::Vector2f position;
     sf::Vector2f size;
     int zIndex = 1;
+    bool interactive = false;
+    bool focused = false;
+    bool enabled = true;
+    bool hovered = false;
 
     InstanceUI(const std::string& name, const std::string& className) : Instance(name, className) {}
+    virtual ~InstanceUI() override = default;
 
     sf::FloatRect getAbsoluteRect(const sf::Vector2f& windowSize) const {
         auto p = parent.lock();
@@ -34,6 +39,23 @@ public:
             sf::Vector2f(size.x * windowSize.x, size.y * windowSize.y)
         );
     }
+
+    bool contains(const sf::Vector2f& point, const sf::RenderWindow& window) const {
+        return getAbsoluteRect(static_cast<sf::Vector2f>(window.getSize())).contains(point);
+    }
+
+    virtual void render(sf::RenderWindow& window) { (void)window; }
+    virtual bool handleEvent(const sf::Event& event, const sf::Vector2f& mousePos, sf::RenderWindow& window, Engine& engine) {
+        (void)event; (void)mousePos; (void)window; (void)engine;
+        return false;
+    }
+    virtual void updateHover(const sf::Vector2f& mousePos, bool isTopHovered, sf::RenderWindow& window) {
+        (void)mousePos; (void)window;
+        hovered = isTopHovered;
+    }
+    virtual bool isCapturingMouse() const { return false; }
+
+    static void alignTextInRect(sf::Text& text, const sf::FloatRect& rect, int alignmentX, int alignmentY, float padX = -1.0f, float padY = -1.0f);
 };
 
 #endif

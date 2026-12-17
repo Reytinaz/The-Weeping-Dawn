@@ -23,6 +23,14 @@ public:
     bool isStatic;
     bool useGravity;
     bool canRaycast;
+    bool lockRotation = false;
+    bool ignoreWallFriction = false;
+    bool isSleeping = false;
+    float sleepTimer = 0.0f;
+    float linearDamping = 0.08f;
+    float angularDamping = 1.5f;
+
+    void wakeUp() { isSleeping = false; sleepTimer = 0.0f; }
 
     std::shared_ptr<Texture> diffuseTexture;
     std::shared_ptr<Texture> normalTexture;

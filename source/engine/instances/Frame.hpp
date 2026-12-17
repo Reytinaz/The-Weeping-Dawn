@@ -8,7 +8,8 @@ public:
     sf::RectangleShape* shape;
 
     Frame(const std::string& name, const sf::Color& backgroundColor = sf::Color::White);
-    void render(sf::RenderWindow& window);
+    virtual ~Frame() override;
+    void render(sf::RenderWindow& window) override;
 };
 
 #endif

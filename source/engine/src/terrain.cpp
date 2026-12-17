@@ -1,3 +1,4 @@
+#include "targetArch.hpp"
 #include "terrain.hpp"
 #include "dimensionManager.hpp"
 #include "biome.hpp"

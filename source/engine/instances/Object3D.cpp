@@ -22,6 +22,12 @@ Object3D::Object3D(const std::string& name, ObjectType type) : Instance(name, "O
     color[0] = color[1] = color[2] = 1.0f; 
     diffuseTexture = normalTexture = nullptr;
     canRaycast = true;
+    lockRotation = false;
+    ignoreWallFriction = false;
+    isSleeping = false;
+    sleepTimer = 0.0f;
+    linearDamping = 0.08f;
+    angularDamping = 1.5f;
 }
 
 Object3D::~Object3D() { cleanup(); }
@@ -34,6 +40,8 @@ Object3D::Object3D(Object3D&& other) noexcept
     mass(other.mass), restitution(other.restitution),
     friction(other.friction), isStatic(other.isStatic), useGravity(other.useGravity),
     canRaycast(other.canRaycast),
+    lockRotation(other.lockRotation), ignoreWallFriction(other.ignoreWallFriction), isSleeping(other.isSleeping),
+    sleepTimer(other.sleepTimer), linearDamping(other.linearDamping), angularDamping(other.angularDamping),
     diffuseTexture(std::move(other.diffuseTexture)), normalTexture(std::move(other.normalTexture)),
     diffuseTexturePath(std::move(other.diffuseTexturePath)), normalTexturePath(std::move(other.normalTexturePath)),
     modelPath(std::move(other.modelPath)), modelScale(other.modelScale),
@@ -74,6 +82,12 @@ Object3D& Object3D::operator=(Object3D&& other) noexcept {
         diffuseTexture = std::move(other.diffuseTexture);
         normalTexture = std::move(other.normalTexture);
         canRaycast = other.canRaycast;
+        lockRotation = other.lockRotation;
+        ignoreWallFriction = other.ignoreWallFriction;
+        isSleeping = other.isSleeping;
+        sleepTimer = other.sleepTimer;
+        linearDamping = other.linearDamping;
+        angularDamping = other.angularDamping;
         normalTexturePath = std::move(other.normalTexturePath);
         diffuseTexturePath = std::move(other.diffuseTexturePath);
         modelPath = std::move(other.modelPath);

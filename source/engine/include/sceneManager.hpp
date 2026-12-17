@@ -19,7 +19,13 @@ public:
 
     std::vector<std::shared_ptr<Object3D>> collect3DObjects() const;
     std::vector<std::shared_ptr<SourceLight>> collectLights() const;
+    std::vector<std::shared_ptr<InstanceUI>> collectVisibleUI() const;
+
     void renderInterface(sf::RenderWindow& window) const;
+    bool handleInterfaceEvent(const sf::Event& event, sf::RenderWindow& window, Engine& engine);
+    void updateInterfaceHover(const sf::Vector2f& mousePos, sf::RenderWindow& window);
+    bool hasFocusedInput() const;
+    void clearFocus();
 
     SceneManager() {
         root = std::make_shared<Container>("game", "Container");

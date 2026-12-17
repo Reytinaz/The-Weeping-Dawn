@@ -2,22 +2,23 @@
 
 Text::Text(const std::string& name, const sf::Font& font,
     const std::string& content, unsigned int size, const sf::Color& textColor, const sf::Color& backgroundColor)
-    : InstanceUI(name, "Text") {
-    shape = new sf::RectangleShape();
-    text = new sf::Text(font, content, size);
+    : InstanceUI(name, "Text")
+    , text(new sf::Text(font, content, size))
+    , shape(new sf::RectangleShape())
+    , texture(nullptr) {
     text->setFillColor(textColor);
     shape->setFillColor(backgroundColor);
 }
 
 Text::Text(const std::string& name, const std::string& texturePath, const sf::Font& font,
     const std::string& content, unsigned int size, const sf::Color& textColor, const sf::Color& backgroundColor)
-    : InstanceUI(name, "Text") {
-    shape = new sf::RectangleShape();
-    text = new sf::Text(font, content, size);
+    : InstanceUI(name, "Text")
+    , text(new sf::Text(font, content, size))
+    , shape(new sf::RectangleShape())
+    , texture(new sf::Texture()) {
     text->setFillColor(textColor);
     shape->setFillColor(backgroundColor);
 
-    texture = new sf::Texture();
     if (texture->loadFromFile(texturePath)) {
         shape->setTexture(texture, true);
     }
@@ -26,44 +27,20 @@ Text::Text(const std::string& name, const std::string& texturePath, const sf::Fo
 Text::~Text() {
     delete shape;
     delete text;
+    delete texture;
+    shape = nullptr;
+    text = nullptr;
+    texture = nullptr;
 }
 
 void Text::render(sf::RenderWindow& window) {
     if (!isVisible() || !shape || !text) return;
 
     sf::FloatRect rect = getAbsoluteRect(static_cast<sf::Vector2f>(window.getSize()));
-    sf::Vector2f absSize = rect.size;
-    sf::Vector2f absPos = rect.position;
-    sf::FloatRect textBounds = text->getLocalBounds();
+    shape->setSize(rect.size);
+    shape->setPosition(rect.position);
 
-    shape->setSize(absSize);
-    shape->setPosition(absPos);
-
-    float padding = text->getCharacterSize() / 5.0f;
-
-    float textX = absPos.x;
-    if (alignmentX == 1) {
-        textX = absPos.x + padding;
-    }
-    else if (alignmentX == 2) {
-        textX = absPos.x + absSize.x - textBounds.size.x - padding;
-    }
-    else if (alignmentX == 3) {
-        textX = absPos.x + (absSize.x - textBounds.size.x) / 2.0f;
-    }
-
-    float textY = absPos.y;
-    if (alignmentY == 1) {
-        textY = absPos.y + padding;
-    }
-    else if (alignmentY == 2) {
-        textY = absPos.y + absSize.y - textBounds.size.y - padding;
-    }
-    else if (alignmentY == 3) {
-        textY = absPos.y + (absSize.y - textBounds.size.y) / 2.0f - padding;
-    }
-
-    text->setPosition(sf::Vector2f(textX, textY));
+    alignTextInRect(*text, rect, alignmentX, alignmentY, paddingX, paddingY);
 
     window.draw(*shape);
     window.draw(*text);

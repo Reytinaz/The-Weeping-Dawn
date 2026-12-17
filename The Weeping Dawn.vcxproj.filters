@@ -36,24 +36,6 @@
     <ClCompile Include="source\include\glad.cpp">
       <Filter>Исходные файлы</Filter>
     </ClCompile>
-    <ClCompile Include="source\engine\instances\Button.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\instances\Frame.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\instances\Text.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\instances\Object3D.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\instances\Container.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\instances\Character.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
     <ClCompile Include="source\engine\src\engine.cpp">
       <Filter>Исходные файлы\Engine</Filter>
     </ClCompile>
@@ -66,16 +48,7 @@
     <ClCompile Include="source\engine\src\physics.cpp">
       <Filter>Исходные файлы\Engine</Filter>
     </ClCompile>
-    <ClCompile Include="source\engine\src\shader.cpp">
-      <Filter>Исходные файлы\Engine</Filter>
-    </ClCompile>
     <ClCompile Include="source\engine\src\shadowMap.cpp">
-      <Filter>Исходные файлы\Engine</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\src\skybox.cpp">
-      <Filter>Исходные файлы\Engine</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\src\terrain.cpp">
       <Filter>Исходные файлы\Engine</Filter>
     </ClCompile>
     <ClCompile Include="source\engine\src\chunkManager.cpp">
@@ -84,20 +57,11 @@
     <ClCompile Include="source\engine\src\worldManager.cpp">
       <Filter>Исходные файлы\Engine</Filter>
     </ClCompile>
-    <ClCompile Include="source\engine\instances\InstanceUI.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
     <ClCompile Include="source\engine\src\postProcessing.cpp">
       <Filter>Исходные файлы\Engine</Filter>
     </ClCompile>
-    <ClCompile Include="source\engine\src\SourceLight.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
-    </ClCompile>
     <ClCompile Include="source\engine\src\dimensionManager.cpp">
       <Filter>Исходные файлы\Engine</Filter>
-    </ClCompile>
-    <ClCompile Include="source\engine\src\Image.cpp">
-      <Filter>Исходные файлы\Engine\Classes</Filter>
     </ClCompile>
     <ClCompile Include="source\engine\src\vector4.cpp">
       <Filter>Исходные файлы\Engine\Core</Filter>
@@ -120,100 +84,169 @@
     <ClCompile Include="source\engine\src\camera.cpp">
       <Filter>Исходные файлы\Engine\Core</Filter>
     </ClCompile>
+    <ClCompile Include="source\engine\instances\UIWidgets.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\InstanceUI.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Object3D.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Text.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Frame.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Button.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Character.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\instances\Container.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\rendererShaders.cpp">
+      <Filter>Исходные файлы\Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\settings.cpp">
+      <Filter>Исходные файлы\Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\gameUI.cpp">
+      <Filter>Исходные файлы\Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\lightManager.cpp">
+      <Filter>Исходные файлы\Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\Image.cpp">
+      <Filter>Исходные файлы\Engine</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\shader.cpp">
+      <Filter>Исходные файлы\Engine\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\terrain.cpp">
+      <Filter>Исходные файлы\Engine\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\skybox.cpp">
+      <Filter>Исходные файлы\Engine\Core</Filter>
+    </ClCompile>
+    <ClCompile Include="source\engine\src\SourceLight.cpp">
+      <Filter>Исходные файлы\Engine\Classes</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="source\engine\instances\Text.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\instances\Frame.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\instances\Button.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\instances\Container.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\instances\Object3D.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\instances\Character.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\shader.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\shadowMap.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\skybox.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\engine.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\physics.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\renderer.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\sceneManager.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\terrain.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
     <ClInclude Include="source\engine\include\chunkManager.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\worldManager.hpp">
-      <Filter>Файлы заголовков</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\InstanceUI.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\postProcessing.hpp">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\dimensionManager.hpp">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="source\engine\include\SourceLight.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
+    <ClInclude Include="source\engine\include\engine.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\gameUI.hpp">
+      <Filter>Файлы заголовков</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\Image.hpp">
-      <Filter>Файлы заголовков\Classes</Filter>
+      <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="source\engine\include\camera.hpp">
-      <Filter>Файлы заголовков\Core</Filter>
+    <ClInclude Include="source\engine\include\InstanceUI.hpp">
+      <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="source\engine\instances\instance.hpp">
-      <Filter>Файлы заголовков\Core</Filter>
+    <ClInclude Include="source\engine\include\lightManager.hpp">
+      <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="source\engine\include\matrix4.hpp">
-      <Filter>Файлы заголовков\Core</Filter>
+    <ClInclude Include="source\engine\include\physics.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\postProcessing.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\renderer.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\rendererShaders.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\sceneManager.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\settings.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\shadowMap.hpp">
+      <Filter>Файлы заголовков</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\worldManager.hpp">
+      <Filter>Файлы заголовков</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\vector4.hpp">
-      <Filter>Файлы заголовков\Core</Filter>
-    </ClInclude>
-    <ClInclude Include="source\engine\include\vector3.hpp">
       <Filter>Файлы заголовков\Core</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\vector2.hpp">
       <Filter>Файлы заголовков\Core</Filter>
     </ClInclude>
+    <ClInclude Include="source\engine\include\vector3.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
     <ClInclude Include="source\engine\include\texture.hpp">
       <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\targetArch.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\matrix4.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Container.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Frame.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Object3D.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Text.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\UIWidgets.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Button.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\Character.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\material.hpp">
       <Filter>Файлы заголовков\Core</Filter>
     </ClInclude>
     <ClInclude Include="source\engine\include\biome.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\chunk.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\camera.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\shader.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\terrain.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\include\skybox.hpp">
+      <Filter>Файлы заголовков\Core</Filter>
+    </ClInclude>
+    <ClInclude Include="source\engine\instances\instance.hpp">
       <Filter>Файлы заголовков</Filter>
     </ClInclude>
-    <ClInclude Include="source\engine\include\targetArch.hpp">
-      <Filter>Файлы заголовков</Filter>
+    <ClInclude Include="source\engine\include\SourceLight.hpp">
+      <Filter>Файлы заголовков\Classes</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>

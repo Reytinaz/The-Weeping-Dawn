@@ -6,15 +6,19 @@
 #include "SourceLight.hpp"
 #include "shader.hpp"
 #include "shadowMap.hpp"
+#include "lightManager.hpp"
 #include "skybox.hpp"
 #include "postProcessing.hpp"
 #include "dimensionManager.hpp"
+#include <memory>
 
 class Renderer {
 private:
     bool depthShaderLoaded = false;
     bool debugEnabled = false;
-    int width, height;
+    bool shadowsEnabled = true;
+    int width = 1280;
+    int height = 720;
     unsigned int whiteTexture = 0;
     unsigned int depthFBO = 0;
     unsigned int depthTexture = 0;
@@ -28,23 +32,41 @@ private:
     bool maskInit = false;
     unsigned int maskVao = 0, maskVbo = 0;
 
+    mutable Shader cascadeDebugShader;
+    mutable bool cascadeDebugInit = false;
+    mutable unsigned int cascadeQuadVao = 0, cascadeQuadVbo = 0;
+
     ChunkManager* chunkManager = nullptr;
-    PostProcess* postProcess = nullptr;
+    std::unique_ptr<PostProcess> postProcess;
     Dimension* currentDimension = nullptr;
+    LightManager lightManager;
+    std::vector<SourceLight*> activeLightsScratch;
     std::vector<GodRayParams> rayParams;
+
     void renderLightMask(const SourceLight& light, unsigned int fbo);
+    void initFramebuffers();
+    void renderObjects(const std::vector<std::shared_ptr<Object3D>>& objects);
+    void renderTerrain();
+
 public:
     std::shared_ptr<Camera> camera;
-    Shader* shader;
-    ShadowMap* shadowMap;
+    std::unique_ptr<Shader> shader;
+    std::unique_ptr<ShadowMap> shadowMap;
 
     Renderer(int w, int h);
     ~Renderer();
+
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
     bool init();
     void setSize(int w, int h);
     void setDebug(bool b);
+    void setShadowsEnabled(bool enabled) { shadowsEnabled = enabled; }
+    bool areShadowsEnabled() const { return shadowsEnabled; }
+    int getActiveLightCount() const { return lightManager.getTotalLights(); }
     void clear();
-    void render(const std::vector<std::shared_ptr<Object3D>>& objects, const std::vector<std::shared_ptr<SourceLight>>& lights, float viewDistance,  float gamma);
+    void render(const std::vector<std::shared_ptr<Object3D>>& objects, const std::vector<std::shared_ptr<SourceLight>>& lights, float viewDistance, float gamma);
     void debugRenderCascade(int cascadeIndex) const;
     void setChunkManager(ChunkManager* chunkManage);
     void setCurrentDimension(Dimension* dimension);

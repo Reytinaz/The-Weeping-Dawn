@@ -10,6 +10,8 @@ public:
     sf::Texture* texture;
     int alignmentX = 1;
     int alignmentY = 1;
+    float paddingX = -1.0f;
+    float paddingY = -1.0f;
 
     Text(const std::string& name, const sf::Font& font,
         const std::string& content = "", unsigned int size = 30,
@@ -17,8 +19,8 @@ public:
     Text(const std::string& name, const std::string& texturePath, const sf::Font& font,
         const std::string& content = "", unsigned int size = 30,
         const sf::Color& textColor = sf::Color::Black, const sf::Color& backgroundColor = sf::Color::White);
-    virtual ~Text();
-    void render(sf::RenderWindow& window);
+    virtual ~Text() override;
+    void render(sf::RenderWindow& window) override;
 };
 
 #endif

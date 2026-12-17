@@ -7,9 +7,14 @@ class Image : public InstanceUI {
 public:
     sf::RectangleShape* shape;
     sf::Texture* texture;
+    bool preserveAspectCover = true;
 
     Image(const std::string& name, const std::string& texturePath, const sf::Color& backgroundColor = sf::Color::White);
-    void render(sf::RenderWindow& window);
+    virtual ~Image() override;
+    void render(sf::RenderWindow& window) override;
+
+private:
+    bool textureLoaded = false;
 };
 
 #endif
