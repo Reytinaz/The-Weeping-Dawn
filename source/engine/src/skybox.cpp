@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace {
@@ -183,7 +184,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
         }
     )";
 
-    const char* skyboxFragmentSrc = R"(#version 330 core
+    const std::string skyboxFragmentSrc = std::string(R"(#version 330 core
         out vec4 FragColor;
         in vec3 WorldPos;
         uniform samplerCube skyboxTexture;
@@ -279,7 +280,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
 
             return max(shaped, 0.0) * max(cloudDensity, 0.0);
         }
-
+)") + std::string(R"(
         void main() {
             vec3 viewDir = safeNormalize(WorldPos, vec3(0.0, 1.0, 0.0));
             vec3 result = texture(skyboxTexture, viewDir).rgb * skyColor;
@@ -346,7 +347,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                 t2 = safePow(t2, 2.0);
                 result += vec3(0.9, 0.9, 1.0) * (t2 * 0.3);
             }
-
+)") + std::string(R"(
             if (cloudsEnabled && cloudQuality > 0 && cloudTop > cloudBottom + 1.0) {
                 float slabThickness = cloudTop - cloudBottom;
                 float tBottom = -1.0;
@@ -434,7 +435,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                     float totalWeight = 0.0;
                     float lightMarchDist = slabThickness * 0.75;
                     float absorption = 0.0038;
-
+)") + std::string(R"(
                     for (int i = 0; i < maxSteps; ++i) {
                         if (transmittance < 0.015 || dist > tEnd) break;
 
@@ -513,7 +514,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
 
             FragColor = vec4(result, 1.0);
         }
-    )";
+    )");
 
     if (!skyboxShader.loadFromSource(skyboxVertexSrc, skyboxFragmentSrc)) {
         std::cerr << "Failed to load skybox shader" << std::endl;

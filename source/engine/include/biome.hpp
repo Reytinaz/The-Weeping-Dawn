@@ -30,16 +30,16 @@ struct BiomeNoiseParams {
 struct BiomeStructure {
     std::string name;
     std::string modelPath;
-    float density;
-    float minHeight;
-    float maxHeight;
-    float minSlope;
-    float maxSlope;
+    float density = 0.0f;
+    float minHeight = 0.0f;
+    float maxHeight = 0.0f;
+    float minSlope = 0.0f;
+    float maxSlope = 0.0f;
     Vector3 scale;
     Vector3 modelScale;
     Vector3 positionOffset;
-    float probability;
-    float spacing;
+    float probability = 0.0f;
+    float spacing = 0.0f;
 };
 
 struct BiomeBlend {

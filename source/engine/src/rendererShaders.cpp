@@ -293,7 +293,7 @@ std::string buildMainFragmentShader(int maxCascades) {
 
             return mix(col1, col2, blend);
         }
-
+)" + R"(
         void main() {
             vec4 materialColor = getMaterialColor();
             if (materialColor.a < 0.1) discard;

@@ -138,7 +138,7 @@ void Engine::initWindow() {
 	sf::Vector2u winSize;
 
 	#ifdef _WIN32
-		RECT workArea;
+		RECT workArea{};
 		SystemParametersInfo(SPI_GETWORKAREA, 0, &workArea, 0);
 		winSize = sf::Vector2u(
 			static_cast<unsigned int>(std::max<LONG>(640, workArea.right - workArea.left)),
@@ -950,7 +950,7 @@ size_t Engine::getAvailableStackSpace() {
 	#ifdef _WIN32
 		ULONG_PTR lowLimit, highLimit;
 		GetCurrentThreadStackLimits(&lowLimit, &highLimit);
-		int stackVar;
+		int stackVar = 0;
 		ULONG_PTR currentStackPtr = reinterpret_cast<ULONG_PTR>(&stackVar);
 		if (currentStackPtr < lowLimit || currentStackPtr > highLimit) {
 			return 0;
