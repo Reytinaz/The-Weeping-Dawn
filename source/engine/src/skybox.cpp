@@ -359,12 +359,19 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
             }
 
             vec3 moonDir = (bodyCount > 1) ? safeNormalize(celestialDirections[1], -sunDir) : -sunDir;
+            float moonGlowVis = smoothstep(-0.10, 0.14, moonDir.y);
             float moonGlowAngle = dot(viewDir, moonDir);
             float moonGlowCos = cos(radians(10.0));
-            if (moonGlowAngle > moonGlowCos) {
+            if (moonGlowVis > 0.001 && moonGlowAngle > moonGlowCos) {
                 float t2 = (moonGlowAngle - moonGlowCos) / max(1.0 - moonGlowCos, 1e-4);
                 t2 = safePow(t2, 2.0);
-                result += vec3(0.9, 0.9, 1.0) * (t2 * 0.3);
+                result += vec3(0.82, 0.88, 1.0) * (t2 * 0.34 * moonGlowVis);
+            }
+            float moonWideCos = cos(radians(24.0));
+            if (moonGlowVis > 0.001 && moonGlowAngle > moonWideCos) {
+                float t3 = (moonGlowAngle - moonWideCos) / max(1.0 - moonWideCos, 1e-4);
+                t3 = safePow(t3, 3.0);
+                result += vec3(0.55, 0.66, 0.90) * (t3 * 0.10 * moonGlowVis);
             }
 
             if (compositeClouds) {
@@ -394,6 +401,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
         uniform vec3 sunDir;
         uniform vec3 moonDir;
         uniform vec3 sunColor;
+        uniform vec3 moonColor;
 
         float remap(float value, float inMin, float inMax, float outMin, float outMax) {
             float t = clamp((value - inMin) / max(inMax - inMin, 1e-4), 0.0, 1.0);
@@ -506,22 +514,26 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
             }
 
             float sunHeight = sunDir.y;
-            float dayFactor = smoothstep(-0.18, 0.25, sunHeight);
-            float sunsetFactor = smoothstep(-0.12, 0.08, sunHeight) * (1.0 - smoothstep(0.12, 0.42, sunHeight));
-            float nightFactor = 1.0 - smoothstep(-0.22, -0.02, sunHeight);
-            vec3 activeLightDir = (sunHeight < -0.06) ? moonDir : sunDir;
+            float moonHeight = moonDir.y;
+            float dayFactor = smoothstep(-0.08, 0.24, sunHeight);
+            float sunsetFactor = smoothstep(-0.10, 0.08, sunHeight) * (1.0 - smoothstep(0.12, 0.40, sunHeight));
+            float nightFactor = 1.0 - smoothstep(-0.12, 0.06, sunHeight);
+            float sunVis = smoothstep(-0.06, 0.14, sunHeight);
+            float moonVis = smoothstep(-0.06, 0.18, moonHeight) * nightFactor;
+            vec3 activeLightDir = (sunHeight < -0.04) ? moonDir : sunDir;
 
-            vec3 dayLight = mix(vec3(0.95, 0.93, 0.90), sunColor, 0.45);
-            vec3 sunsetLight = vec3(1.45, 0.68, 0.40) * max(sunColor, vec3(0.45, 0.30, 0.20));
-            vec3 moonLight = vec3(0.32, 0.42, 0.68) * max(nightFactor, 0.15);
-            vec3 directLightColor = mix(moonLight, mix(dayLight, sunsetLight, sunsetFactor), dayFactor);
+            vec3 dayLight = mix(vec3(0.96, 0.94, 0.90), sunColor, 0.45);
+            vec3 sunsetLight = vec3(1.50, 0.66, 0.36) * max(sunColor, vec3(0.48, 0.30, 0.18));
+            vec3 sunTint = mix(dayLight, sunsetLight, sunsetFactor);
+            vec3 moonTint = mix(vec3(0.68, 0.78, 1.0), moonColor, 0.55);
+            vec3 directLightColor = sunTint * (sunVis * 0.92) + moonTint * (moonVis * 0.09);
 
-            vec3 dayTopAmb = vec3(0.44, 0.54, 0.72);
-            vec3 dayBotAmb = vec3(0.22, 0.27, 0.40);
-            vec3 sunsetTopAmb = vec3(0.56, 0.38, 0.58);
-            vec3 sunsetBotAmb = vec3(0.20, 0.15, 0.28);
-            vec3 nightTopAmb = vec3(0.09, 0.12, 0.22);
-            vec3 nightBotAmb = vec3(0.04, 0.05, 0.10);
+            vec3 dayTopAmb = vec3(0.42, 0.52, 0.70);
+            vec3 dayBotAmb = vec3(0.20, 0.25, 0.38);
+            vec3 sunsetTopAmb = vec3(0.52, 0.34, 0.52);
+            vec3 sunsetBotAmb = vec3(0.16, 0.11, 0.22);
+            vec3 nightTopAmb = vec3(0.014, 0.020, 0.040);
+            vec3 nightBotAmb = vec3(0.005, 0.007, 0.014);
             vec3 topAmbient = mix(nightTopAmb, mix(dayTopAmb, sunsetTopAmb, sunsetFactor), dayFactor);
             vec3 bottomAmbient = mix(nightBotAmb, mix(dayBotAmb, sunsetBotAmb, sunsetFactor), dayFactor);
 
@@ -540,9 +552,17 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                 float jitter = interleavedGradientNoise(gl_FragCoord.xy);
                 float dist = tStart + jitter * stepSize;
 
+                float cosSun = dot(viewDir, sunDir);
+                float cosMoon = dot(viewDir, moonDir);
                 float cosTheta = dot(viewDir, activeLightDir);
-                float phase = mix(henyeyGreenstein(cosTheta, 0.72), henyeyGreenstein(cosTheta, -0.22), 0.36);
-                float silverLining = (cloudQuality == 1) ? (0.78 + clamp(phase, 0.0, 1.2) * 2.1) : (0.65 + phase * 4.2);
+                float basePhase = mix(henyeyGreenstein(cosTheta, 0.45), henyeyGreenstein(cosTheta, -0.25), 0.45);
+                float phaseGain = 0.56 + clamp(basePhase, 0.0, 2.0) * 1.75;
+                float sunForward = clamp(henyeyGreenstein(cosSun, 0.84) * 1.35 + henyeyGreenstein(cosSun, 0.56) * 0.65, 0.0, 5.5);
+                float moonForward = clamp(henyeyGreenstein(cosMoon, 0.86) * 1.85 + henyeyGreenstein(cosMoon, 0.58) * 0.75, 0.0, 7.0);
+                float sunCrest = pow(clamp(cosSun * 0.5 + 0.5, 1e-4, 1.0), 3.0) * 0.45
+                               + pow(clamp(-cosSun * 0.5 + 0.5, 1e-4, 1.0), 2.5) * 0.30;
+                float moonCrest = pow(clamp(cosMoon * 0.5 + 0.5, 1e-4, 1.0), 3.5) * 0.65
+                                + pow(clamp(-cosMoon * 0.5 + 0.5, 1e-4, 1.0), 3.0) * 0.25;
 
                 vec3 scatteredLight = vec3(0.0);
                 float transmittance = 1.0;
@@ -613,9 +633,16 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                                 sunEnergy *= mix(0.76, 1.24, powderBlend);
                             }
 
+                            float rimTrans = exp(-opticalDepth * absorption * 0.90);
+                            float crownFace = mix(0.28, 1.35, smoothstep(0.18, 0.92, heightFrac));
+                            float lobeReflect = exp(-opticalDepth * absorption * 1.75) * crownFace;
+                            float reflectScale = (cloudQuality == 1) ? 0.84 : 1.0;
+                            vec3 sunReflect = sunTint * (sunVis * (sunForward * rimTrans * 0.95 + sunCrest * lobeReflect * 0.85) * reflectScale);
+                            vec3 moonReflect = moonTint * (moonVis * (moonForward * rimTrans * 0.58 + moonCrest * lobeReflect * 0.34) * reflectScale);
+
                             float ambientHeight = mix(0.18, 1.0, smoothstep(0.05, 0.90, heightFrac));
                             vec3 ambient = mix(bottomAmbient, topAmbient, ambientHeight);
-                            vec3 sampleLight = ambient + directLightColor * (sunEnergy * silverLining * 0.85);
+                            vec3 sampleLight = ambient + directLightColor * (sunEnergy * phaseGain * 0.85) + sunReflect + moonReflect;
 
                             float stepTrans = exp(-density * curStep * absorption);
                             float contribWeight = transmittance * (1.0 - stepTrans);
@@ -641,7 +668,7 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                     float elevationFade = smoothstep(0.004, 0.11, abs(viewDir.y));
                     float cloudAlpha = clamp((1.0 - transmittance) * horizonFade * elevationFade, 0.0, 1.0);
                     vec3 cloudColor = scatteredLight / max(1.0 - transmittance, 1e-4);
-                    cloudColor = cloudColor / (vec3(1.0) + cloudColor * 0.28);
+                    cloudColor = cloudColor / (vec3(1.0) + cloudColor * 0.35);
                     outPremul = vec4(cloudColor * cloudAlpha, cloudAlpha);
                 }
             }
@@ -658,8 +685,12 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                         float cirrus = smoothstep(0.62, 0.90, cNoise) * smoothstep(0.04, 0.22, viewDir.y);
                         cirrus *= (1.0 - smoothstep(14000.0, 34000.0, tCirrus));
                         float ca = clamp(cirrus * 0.28 * clamp(coverBias + 0.25, 0.0, 1.0), 0.0, 0.34);
-                        vec3 cirrusColor = mix(topAmbient * 1.15, directLightColor * 1.05, 0.55);
-                        cirrusColor = cirrusColor / (vec3(1.0) + cirrusColor * 0.25);
+                        float cSunFwd = clamp(henyeyGreenstein(dot(viewDir, sunDir), 0.78), 0.0, 4.0);
+                        float cMoonFwd = clamp(henyeyGreenstein(dot(viewDir, moonDir), 0.80), 0.0, 4.5);
+                        vec3 cirrusColor = mix(topAmbient * 1.15, directLightColor * 1.05, 0.55)
+                                         + sunTint * (cSunFwd * sunVis * 0.28)
+                                         + moonTint * (cMoonFwd * moonVis * 0.24);
+                        cirrusColor = cirrusColor / (vec3(1.0) + cirrusColor * 0.32);
                         outPremul.rgb += cirrusColor * ca * (1.0 - outPremul.a);
                         outPremul.a = clamp(outPremul.a + ca * (1.0 - outPremul.a), 0.0, 1.0);
                     }
@@ -820,24 +851,34 @@ void Skybox::render(std::shared_ptr<Camera> camera,
     Matrix4 proj = camera->getProjectionMatrix();
 
     int count = std::min(static_cast<int>(bodies.size()), 4);
+    Vector3 bodyDirs[4] = {
+        Vector3(0.0f, 1.0f, 0.0f),
+        Vector3(0.0f, -1.0f, 0.0f),
+        Vector3(0.0f, 1.0f, 0.0f),
+        Vector3(0.0f, 1.0f, 0.0f)
+    };
     Vector3 sunDir(0.0f, 1.0f, 0.0f);
     Vector3 moonDir(0.0f, -1.0f, 0.0f);
     Vector3 sunColor(1.0f, 0.96f, 0.90f);
+    Vector3 moonColor(0.82f, 0.88f, 1.0f);
+    bool hasSunDir = false;
     bool hasMoonDir = false;
 
     for (int i = 0; i < count; ++i) {
         const auto& body = bodies[i];
         if (!body || !body->sourceLight) continue;
-        Vector3 dir = Vector3(body->sourceLight->direction.x, -body->sourceLight->direction.y, -body->sourceLight->direction.z);
-        if (std::abs(dir.x) < 1e-4f) dir.x = 0.01f;
-        if (std::abs(dir.z) < 1e-4f) dir.z = 0.01f;
-        Vector3 normDir = safeNormalizeVec(dir, Vector3(0.0f, 1.0f, 0.0f));
-        if (i == 0 || body->name == "Sun") {
+        // SourceLight stores the light travel ray; negate all three axes to point toward the body in the sky.
+        Vector3 travelDir = body->sourceLight->getWorldDirection();
+        Vector3 normDir = safeNormalizeVec(Vector3(-travelDir.x, -travelDir.y, -travelDir.z), Vector3(0.0f, 1.0f, 0.0f));
+        bodyDirs[i] = normDir;
+        if (body->name == "Sun" || (!hasSunDir && i == 0 && body->name != "Moon")) {
             sunDir = normDir;
             sunColor = body->sourceLight->color;
+            hasSunDir = true;
         }
-        else if (i == 1 || body->name == "Moon") {
+        else if (body->name == "Moon" || (!hasMoonDir && i == 1 && body->name != "Sun")) {
             moonDir = normDir;
+            moonColor = body->sourceLight->color;
             hasMoonDir = true;
         }
     }
@@ -890,6 +931,7 @@ void Skybox::render(std::shared_ptr<Camera> camera,
             cloudShader.setUniform("sunDir", sunDir);
             cloudShader.setUniform("moonDir", moonDir);
             cloudShader.setUniform("sunColor", sunColor);
+            cloudShader.setUniform("moonColor", moonColor);
 
             glBindVertexArray(VAO);
             glDrawArrays(GL_TRIANGLES, 0, 36);
@@ -942,9 +984,7 @@ void Skybox::render(std::shared_ptr<Camera> camera,
         const auto& body = bodies[i];
         if (!body || !body->sourceLight) continue;
 
-        Vector3 dir = Vector3(body->sourceLight->direction.x, -body->sourceLight->direction.y, -body->sourceLight->direction.z);
-        if (std::abs(dir.x) < 1e-4f) dir.x = 0.01f;
-        if (std::abs(dir.z) < 1e-4f) dir.z = 0.01f;
+        const Vector3& dir = bodyDirs[i];
 
         glActiveTexture(GL_TEXTURE1 + i);
         glBindTexture(GL_TEXTURE_2D, body->textureId);
@@ -1037,7 +1077,8 @@ void Skybox::updateDayNightCycle(float deltaTime) {
         + daySkyColor * dayFactor * (1.0f - nightFactor - horizonFactor * 0.5f);
     thisDim->skyColor = thisDim->skyColor * (0.8f + 0.2f * horizonFactor);
 
-    float glowIntensity = exp(-std::abs(sunHeight) * 3.0f) * 2.0f + 0.35f;
+    float sunGlowVis = smoothstep(-0.18f, 0.06f, sunHeight);
+    float glowIntensity = (exp(-std::abs(sunHeight) * 3.0f) * 2.0f + 0.35f) * sunGlowVis;
     thisDim->sunGlowIntensity = glowIntensity;
 
     float ambientFactor = std::max(0.5f * sunCurve, 0.12f);

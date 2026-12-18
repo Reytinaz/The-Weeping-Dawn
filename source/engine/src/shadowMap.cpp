@@ -83,7 +83,7 @@ void ShadowMap::setQuality(int newResolution, int newActiveCascades) {
 }
 
 Vector3 ShadowMap::clampLightDirection(const Vector3& lightDir) {
-    constexpr float kMinDownY = -0.22f; // ~12.7 deg above horizon to avoid extreme depth/projection stretch
+    constexpr float kMinDownY = -0.16f; // ~9.2 deg above horizon to match fade while avoiding extreme stretch
     float len = lightDir.length();
     if (len < 1e-6f) {
         return Vector3(0.0f, -1.0f, 0.0f);

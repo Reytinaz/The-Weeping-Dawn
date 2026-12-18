@@ -273,7 +273,31 @@ std::string buildMainFragmentShader(int maxCascades) {
             return shadeBlinnPhong(lightDir, colInt.rgb, colInt.a, attenuation, norm, viewDir, unusedDiff);
         }
 
-        vec4 getMaterialColor() {
+)" + R"(
+        vec4 sampleMaterialTriplanar(int matIdx, vec3 norm, vec2 offset) {
+            float uvScale = max(materialUVScale[matIdx], 1e-4);
+            vec2 baseUV = TexCoord * (chunkSize / uvScale);
+            vec4 colY = sampleMaterialTexture(matIdx, baseUV + offset);
+            float steepT = 1.0 - smoothstep(0.58, 0.90, abs(norm.y));
+            if (steepT > 0.001) {
+                float worldFreq = (50.0 / 31.0) * (chunkSize / uvScale);
+                vec2 uvX = FragPos.zy * worldFreq + offset;
+                vec2 uvZ = FragPos.xy * worldFreq + offset;
+                vec2 wXZ = abs(norm.xz);
+                wXZ = wXZ * wXZ;
+                float wSum = wXZ.x + wXZ.y;
+                vec2 sideW = (wSum > 1e-5) ? (wXZ / wSum) : vec2(0.5, 0.5);
+                vec4 colSide = sampleMaterialTexture(matIdx, uvX) * sideW.x
+                             + sampleMaterialTexture(matIdx, uvZ) * sideW.y;
+                colY = mix(colY, colSide, steepT);
+            }
+            if (colY.r + colY.g + colY.b < 0.01) {
+                colY = vec4(materialColors[matIdx], 1.0);
+            }
+            return colY;
+        }
+
+        vec4 getMaterialColor(vec3 norm) {
             if (isTerrain == 0) {
                 vec2 flippedUV = vec2(TexCoord.x, 1.0 - TexCoord.y);
                 return texture(diffuseTexture, flippedUV);
@@ -286,11 +310,6 @@ std::string buildMainFragmentShader(int maxCascades) {
             int matIdx2 = clamp(int(round(vMaterial2)), 0, max(materialCount - 1, 0));
             float blend = clamp(vMaterial3, 0.0, 1.0);
 
-            float uvScale1 = max(materialUVScale[matIdx1], 1e-4);
-            float uvScale2 = max(materialUVScale[matIdx2], 1e-4);
-            vec2 baseUV1 = TexCoord * (chunkSize / uvScale1);
-            vec2 baseUV2 = TexCoord * (chunkSize / uvScale2);
-
             float noiseScale = 0.25;
             float offsetStrength = 0.5;
 
@@ -299,21 +318,23 @@ std::string buildMainFragmentShader(int maxCascades) {
             float offsetY = smoothNoise(worldPos * noiseScale + vec2(1.0, 2.0)) * 2.0 - 1.0;
             vec2 offset = vec2(offsetX, offsetY) * offsetStrength;
 
-            vec4 col1 = sampleMaterialTexture(matIdx1, baseUV1 + offset);
-            if (col1.r + col1.g + col1.b < 0.01) col1 = vec4(materialColors[matIdx1], 1.0);
+            if (blend <= 0.001 || matIdx1 == matIdx2) {
+                return sampleMaterialTriplanar(matIdx1, norm, offset);
+            }
+            if (blend >= 0.999) {
+                return sampleMaterialTriplanar(matIdx2, norm, offset);
+            }
 
-            vec4 col2 = sampleMaterialTexture(matIdx2, baseUV2 + offset);
-            if (col2.r + col2.g + col2.b < 0.01) col2 = vec4(materialColors[matIdx2], 1.0);
-
+            vec4 col1 = sampleMaterialTriplanar(matIdx1, norm, offset);
+            vec4 col2 = sampleMaterialTriplanar(matIdx2, norm, offset);
             return mix(col1, col2, blend);
         }
 )" + R"(
         void main() {
-            vec4 materialColor = getMaterialColor();
-            if (materialColor.a < 0.1) discard;
-
             float normLen = length(Normal);
             vec3 norm = (normLen > 1e-5) ? (Normal / normLen) : vec3(0.0, 1.0, 0.0);
+            vec4 materialColor = getMaterialColor(norm);
+            if (materialColor.a < 0.1) discard;
             vec3 toView = viewPos - FragPos;
             float dist = length(toView);
             vec3 viewDir = (dist > 1e-5) ? (toView / dist) : vec3(0.0, 0.0, 1.0);

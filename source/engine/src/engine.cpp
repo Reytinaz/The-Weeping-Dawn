@@ -379,6 +379,10 @@ void Engine::render() {
 	window->clear();
 	renderer->clear();
 	if (currentDimension) {
+		if (currentDimension->skybox) {
+			currentDimension->skybox->updateDayNightCycle(0.01f);
+			currentDimension->skybox->updateClouds(0.01f);
+		}
 		auto objects = scene.collect3DObjects();
 		auto lights = scene.collectLights();
 		renderer->render(objects, lights, usrSettings.view_distance, usrSettings.gamma);

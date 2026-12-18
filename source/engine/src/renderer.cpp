@@ -265,7 +265,7 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     const ShadowQualityPreset shadowPreset = getShadowPreset(shadowsQuality);
     bool mainLightActive = globalLight->enabled && globalLight->type == DIRECTIONAL_LIGHT;
     float shadowStrength = (shadowsOn && mainLightActive)
-        ? smoothstepFloat(0.03f, 0.22f, sunElevation)
+        ? smoothstepFloat(0.08f, 0.24f, sunElevation)
         : 0.0f;
 
     // Keep shadow distance independent of sun angle so cascade radii stay stable.
@@ -402,7 +402,7 @@ void Renderer::renderLightMask(const SourceLight& light, unsigned int fbo) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    Vector3 worldPos = camera->position + light.direction * 1000.0f;
+    Vector3 worldPos = camera->position - light.getWorldDirection() * 1000.0f;
     Vector2 screenPos = getScreenPosition(worldPos);
     if (screenPos.u < 0.0f || screenPos.u > 1.0f || screenPos.v < 0.0f || screenPos.v > 1.0f) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

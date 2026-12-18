@@ -9,7 +9,5 @@ Dimension::~Dimension() {
 
 void Dimension::renderSkybox(std::shared_ptr<Camera> camera) const {
     if (!skybox) return;
-    skybox->updateDayNightCycle(0.01f);
-    skybox->updateClouds(0.01f);
     skybox->render(camera, celestialBodies);
 }
