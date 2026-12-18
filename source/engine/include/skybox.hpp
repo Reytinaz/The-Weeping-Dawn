@@ -33,6 +33,14 @@ private:
     unsigned int VAO, VBO;
     unsigned int cubemapTexture;
     Shader skyboxShader;
+    Shader cloudShader;
+    bool cloudShaderReady = false;
+    unsigned int cloudFBO = 0;
+    unsigned int cloudColorTex = 0;
+    int cloudWidth = 0;
+    int cloudHeight = 0;
+
+    bool ensureCloudFramebuffer(int targetW, int targetH);
 public:
     Skybox();
     ~Skybox();

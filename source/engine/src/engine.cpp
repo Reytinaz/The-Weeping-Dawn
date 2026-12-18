@@ -284,7 +284,7 @@ void Engine::applySettings() {
 		}
 	}
 	if (renderer) {
-		renderer->setShadowsEnabled(usrSettings.shadowsEnabled);
+		renderer->setShadowsQuality(usrSettings.shadowsQuality);
 		if (renderer->camera) {
 			renderer->camera->fov = degToRad(usrSettings.fov);
 			if (debugEnabled && usrSettings.freeCameraEnabled) {

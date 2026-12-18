@@ -10,8 +10,8 @@ struct GameSettings {
     float gamma = 1.0f;
     float texuresSize = 0.4f;
     bool invert_y = false;
-    bool shadowsEnabled = true;
-    int cloudsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high, 4 = ultra
+    int shadowsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
+    int cloudsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
     bool vsync = true;
     int fpsLimit = 60; // 0 = unlimited
     bool showHieararchy = false;

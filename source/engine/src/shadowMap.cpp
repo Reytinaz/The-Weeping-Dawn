@@ -60,7 +60,26 @@ bool ShadowMap::init() {
     const char* fs = "#version 330 core\nvoid main(){}\n";
     if (!depthShader.loadFromSource(vs, fs)) return false;
 
+    initialized = true;
     return true;
+}
+
+void ShadowMap::setQuality(int newResolution, int newActiveCascades) {
+    const int clampedRes = std::clamp(newResolution, 256, 4096);
+    activeCascades = std::clamp(newActiveCascades, 1, MAX_CASCADES);
+    if (clampedRes == resolution) return;
+
+    resolution = clampedRes;
+    if (!initialized) return;
+
+    for (int i = 0; i < MAX_CASCADES; ++i) {
+        if (!cascades[i].depthTex) continue;
+        glBindTexture(GL_TEXTURE_2D, cascades[i].depthTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+            resolution, resolution, 0,
+            GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 Vector3 ShadowMap::clampLightDirection(const Vector3& lightDir) {
@@ -92,14 +111,18 @@ void ShadowMap::computeCascadeDistances(float nearPlane, float farPlane) {
     nearPlane = std::max(nearPlane, 0.1f);
     farPlane = std::max(farPlane, nearPlane + 1.0f);
 
+    const int count = std::clamp(activeCascades, 1, MAX_CASCADES);
     cascadeDistances[0] = nearPlane;
     float range = farPlane - nearPlane;
     float ratio = farPlane / nearPlane;
-    for (int i = 1; i <= MAX_CASCADES; ++i) {
-        float f = static_cast<float>(i) / static_cast<float>(MAX_CASCADES);
+    for (int i = 1; i <= count; ++i) {
+        float f = static_cast<float>(i) / static_cast<float>(count);
         float logSplit = nearPlane * std::pow(ratio, f);
         float linearSplit = nearPlane + range * f;
         cascadeDistances[i] = lambda * logSplit + (1.0f - lambda) * linearSplit;
+    }
+    for (int i = count + 1; i <= MAX_CASCADES; ++i) {
+        cascadeDistances[i] = farPlane;
     }
 }
 
@@ -202,7 +225,8 @@ void ShadowMap::updateCascades(const Camera& camera, const Vector3& lightDir, fl
         camForward = Vector3(0.0f, 0.0f, -1.0f);
     }
 
-    for (int i = 0; i < MAX_CASCADES; ++i) {
+    const int count = std::clamp(activeCascades, 1, MAX_CASCADES);
+    for (int i = 0; i < count; ++i) {
         float nearSplit = cascadeDistances[i];
         float farSplit = cascadeDistances[i + 1];
         cascades[i].lightSpaceMatrix = calculateLightMatrix(
@@ -250,7 +274,8 @@ void ShadowMap::render(const std::vector<std::shared_ptr<Object3D>>& objects,
     depthShader.use();
     Matrix4 identity = Matrix4::identity();
 
-    for (int i = 0; i < MAX_CASCADES; ++i) {
+    const int count = std::clamp(activeCascades, 1, MAX_CASCADES);
+    for (int i = 0; i < count; ++i) {
         glBindFramebuffer(GL_FRAMEBUFFER, cascades[i].fbo);
         glViewport(0, 0, resolution, resolution);
         glClear(GL_DEPTH_BUFFER_BIT);

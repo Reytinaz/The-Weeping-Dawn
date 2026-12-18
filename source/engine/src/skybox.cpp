@@ -131,6 +131,33 @@ struct WorleyGrid {
         return std::clamp(1.0f - std::sqrt(minDistSq), 0.0f, 1.0f);
     }
 };
+
+Vector3 safeNormalizeVec(const Vector3& v, const Vector3& fallback) {
+    float lenSq = v.x * v.x + v.y * v.y + v.z * v.z;
+    if (lenSq <= 1e-10f) return fallback;
+    float invLen = 1.0f / std::sqrt(lenSq);
+    return Vector3(v.x * invLen, v.y * invLen, v.z * invLen);
+}
+
+void getCloudTargetSize(int viewW, int viewH, int quality, int& outW, int& outH) {
+    float scale = 0.40f;
+    int minW = 160;
+    int minH = 90;
+    if (quality == 1) {
+        scale = 0.25f;
+        minW = 96;
+        minH = 64;
+    }
+    else if (quality >= 3) {
+        scale = 0.55f;
+        minW = 256;
+        minH = 144;
+    }
+    outW = std::clamp(static_cast<int>(std::round(static_cast<float>(viewW) * scale)), std::min(minW, viewW), viewW);
+    outH = std::clamp(static_cast<int>(std::round(static_cast<float>(viewH) * scale)), std::min(minH, viewH), viewH);
+    outW = std::max(outW, 1);
+    outH = std::max(outH, 1);
+}
 } // namespace
 
 static float smoothstep(float edge0, float edge1, float x) {
@@ -143,6 +170,43 @@ Skybox::Skybox() : VAO(0), VBO(0), cubemapTexture(0), renderer(nullptr) {}
 
 Skybox::~Skybox() {
     cleanup();
+}
+
+bool Skybox::ensureCloudFramebuffer(int targetW, int targetH) {
+    if (targetW <= 0 || targetH <= 0) return false;
+    if (cloudFBO != 0 && cloudColorTex != 0 && cloudWidth == targetW && cloudHeight == targetH) {
+        return true;
+    }
+
+    if (cloudColorTex == 0) {
+        glGenTextures(1, &cloudColorTex);
+    }
+    glBindTexture(GL_TEXTURE_2D, cloudColorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, targetW, targetH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    if (cloudFBO == 0) {
+        glGenFramebuffers(1, &cloudFBO);
+        glBindFramebuffer(GL_FRAMEBUFFER, cloudFBO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, cloudColorTex, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            std::cerr << "Cloud FBO incomplete; disabling cloud pass" << std::endl;
+            glDeleteFramebuffers(1, &cloudFBO);
+            glDeleteTextures(1, &cloudColorTex);
+            cloudFBO = 0;
+            cloudColorTex = 0;
+            cloudWidth = 0;
+            cloudHeight = 0;
+            return false;
+        }
+    }
+
+    cloudWidth = targetW;
+    cloudHeight = targetH;
+    return true;
 }
 
 bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared_ptr<CelestialBody>>& bodies) {
@@ -198,16 +262,14 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
 
         uniform vec3 sunColor;
         uniform vec3 skyColor;
-
-        uniform bool cloudsEnabled;
-        uniform int cloudQuality;
-        uniform sampler3D noiseTexture;
-        uniform float cloudWindX, cloudWindY, cloudWindZ;
-        uniform float cloudTime;
-        uniform float cloudScale;
-        uniform float cloudBottom, cloudTop, cloudDensity, cloudCover;
-        uniform vec3 cameraWorldPos;
         uniform float sunGlowIntensity;
+
+        uniform bool compositeClouds;
+        uniform int cloudQuality;
+        uniform sampler2D cloudTexture;
+        uniform vec2 viewportOrigin;
+        uniform vec2 viewportInvSize;
+        uniform vec2 cloudTexelSize;
 
         vec3 safeNormalize(vec3 v, vec3 fallback) {
             float len = length(v);
@@ -218,22 +280,6 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
             return (base > 0.0) ? pow(base, exponent) : 0.0;
         }
 
-        float remap(float value, float inMin, float inMax, float outMin, float outMax) {
-            float denom = max(inMax - inMin, 1e-4);
-            float t = clamp((value - inMin) / denom, 0.0, 1.0);
-            return mix(outMin, outMax, t);
-        }
-
-        float interleavedGradientNoise(vec2 pixel) {
-            return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
-        }
-
-        float henyeyGreenstein(float cosTheta, float g) {
-            float g2 = g * g;
-            float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
-            return (1.0 - g2) / (12.5663706 * pow(denom, 1.5));
-        }
-
         vec4 sampleCelestial(int idx, vec2 uv) {
             if (idx == 0) return texture(celestialTextures[0], uv);
             if (idx == 1) return texture(celestialTextures[1], uv);
@@ -241,44 +287,17 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
             return texture(celestialTextures[3], uv);
         }
 
-        float sampleCloudDensity(vec3 pos, float heightFrac, bool useDetail, bool useHighDetail) {
-            float layerProfile = smoothstep(0.0, 0.16, heightFrac) * (1.0 - smoothstep(0.62, 1.0, heightFrac));
-            if (layerProfile <= 0.001) return 0.0;
-
-            vec3 wind = vec3(cloudWindX, cloudWindY, cloudWindZ);
-            vec3 windOffset = wind * (cloudTime * 1.15);
-            vec3 shear = clamp(wind, vec3(-0.002), vec3(0.002)) * (heightFrac * 24.0);
-            float baseScale = max(cloudScale, 1e-6) * 1.85;
-
-            vec2 macroUV = pos.xz * (baseScale * 0.28) + windOffset.xz * 0.35;
-            float macroWeather = texture(noiseTexture, vec3(macroUV.x, 0.23, macroUV.y)).r;
-
-            vec3 shapeCoord = vec3(pos.x, (pos.y - cloudBottom) * 1.65, pos.z) * baseScale + windOffset + shear;
-            vec4 shapeSample = texture(noiseTexture, shapeCoord);
-            float baseFbm = shapeSample.g * 0.625 + shapeSample.b * 0.25 + shapeSample.a * 0.125;
-            float baseCloud = remap(shapeSample.r, 0.14 + (1.0 - baseFbm) * 0.22, 0.82, 0.0, 1.0);
-
-            float coverBias = clamp(cloudCover, 0.0, 1.0);
-            float anvilShrink = mix(0.0, 0.18, smoothstep(0.45, 1.0, heightFrac));
-            float coverage = clamp(mix(0.30, 0.92, coverBias) + (macroWeather - 0.5) * 0.52 - anvilShrink, 0.02, 0.98);
-            float shaped = remap(baseCloud * layerProfile, 1.0 - coverage, 1.0, 0.0, 1.0);
-
-            if (shaped <= 0.001) return 0.0;
-
-            if (useDetail) {
-                vec3 detailCoord = pos * (baseScale * 4.2) - windOffset * 1.8 + vec3(0.17, 0.31, 0.43);
-                if (useHighDetail) {
-                    vec3 curl = (shapeSample.gba * 2.0 - 1.0) * 0.18 * (1.0 - heightFrac * 0.5);
-                    detailCoord += curl;
-                }
-                vec4 detailSample = texture(noiseTexture, detailCoord);
-                float detailFbm = detailSample.g * 0.55 + detailSample.b * 0.30 + detailSample.a * 0.15;
-                float detailMod = mix(detailFbm, 1.0 - detailFbm, clamp(heightFrac * 4.0, 0.0, 1.0));
-                float erodeStrength = useHighDetail ? 0.36 : 0.26;
-                shaped = remap(shaped, detailMod * erodeStrength, 1.0, 0.0, 1.0);
+        vec4 sampleCloudsFiltered(vec2 uv) {
+            if (cloudQuality >= 3) {
+                return texture(cloudTexture, uv);
             }
-
-            return max(shaped, 0.0) * max(cloudDensity, 0.0);
+            float spread = (cloudQuality == 1) ? 0.75 : 0.50;
+            vec2 o = cloudTexelSize * spread;
+            vec4 sum = texture(cloudTexture, clamp(uv + vec2(-o.x, -o.y), 0.0, 1.0))
+                     + texture(cloudTexture, clamp(uv + vec2( o.x, -o.y), 0.0, 1.0))
+                     + texture(cloudTexture, clamp(uv + vec2(-o.x,  o.y), 0.0, 1.0))
+                     + texture(cloudTexture, clamp(uv + vec2( o.x,  o.y), 0.0, 1.0));
+            return sum * 0.25;
         }
 )") + std::string(R"(
         void main() {
@@ -347,178 +366,318 @@ bool Skybox::load(const std::vector<std::string>& faces, std::vector<std::shared
                 t2 = safePow(t2, 2.0);
                 result += vec3(0.9, 0.9, 1.0) * (t2 * 0.3);
             }
-)") + std::string(R"(
-            if (cloudsEnabled && cloudQuality > 0 && cloudTop > cloudBottom + 1.0) {
-                float slabThickness = cloudTop - cloudBottom;
-                float tBottom = -1.0;
-                float tTop = -1.0;
-                float tStart = 0.0;
-                float tEnd = -1.0;
-                float maxDist = (cloudQuality >= 3) ? 28000.0 : 22000.0;
 
-                if (abs(viewDir.y) > 0.002) {
-                    tBottom = (cloudBottom - cameraWorldPos.y) / viewDir.y;
-                    tTop = (cloudTop - cameraWorldPos.y) / viewDir.y;
-                    float tMin = min(tBottom, tTop);
-                    float tMax = max(tBottom, tTop);
-                    tStart = max(tMin, 0.0);
-                    tEnd = min(tMax, maxDist);
-                }
-                else if (cameraWorldPos.y >= cloudBottom && cameraWorldPos.y <= cloudTop) {
-                    tStart = 0.0;
-                    tEnd = maxDist;
-                }
-
-                float sunHeight = sunDir.y;
-                float dayFactor = smoothstep(-0.18, 0.25, sunHeight);
-                float sunsetFactor = smoothstep(-0.12, 0.08, sunHeight) * (1.0 - smoothstep(0.12, 0.42, sunHeight));
-                float nightFactor = 1.0 - smoothstep(-0.22, -0.02, sunHeight);
-                bool useMoon = (sunHeight < -0.06);
-                vec3 activeLightDir = useMoon ? moonDir : sunDir;
-
-                vec3 dayLight = mix(vec3(0.95, 0.93, 0.90), sunColor, 0.45);
-                vec3 sunsetLight = vec3(1.45, 0.68, 0.40) * max(sunColor, vec3(0.45, 0.30, 0.20));
-                vec3 moonLight = vec3(0.32, 0.42, 0.68) * max(nightFactor, 0.15);
-                vec3 directLightColor = mix(moonLight, mix(dayLight, sunsetLight, sunsetFactor), dayFactor);
-
-                vec3 dayTopAmb = vec3(0.44, 0.54, 0.72);
-                vec3 dayBotAmb = vec3(0.22, 0.27, 0.40);
-                vec3 sunsetTopAmb = vec3(0.56, 0.38, 0.58);
-                vec3 sunsetBotAmb = vec3(0.20, 0.15, 0.28);
-                vec3 nightTopAmb = vec3(0.09, 0.12, 0.22);
-                vec3 nightBotAmb = vec3(0.04, 0.05, 0.10);
-
-                vec3 topAmbient = mix(nightTopAmb, mix(dayTopAmb, sunsetTopAmb, sunsetFactor), dayFactor);
-                vec3 bottomAmbient = mix(nightBotAmb, mix(dayBotAmb, sunsetBotAmb, sunsetFactor), dayFactor);
-
-                if (tEnd > tStart + 1.0) {
-                    int maxSteps = 28;
-                    int lightSteps = 4;
-                    bool useDetail = true;
-                    bool useHighDetail = false;
-                    bool usePowder = false;
-
-                    if (cloudQuality == 1) {
-                        maxSteps = 16;
-                        lightSteps = 2;
-                        useDetail = false;
-                    }
-                    else if (cloudQuality == 2) {
-                        maxSteps = 28;
-                        lightSteps = 4;
-                    }
-                    else if (cloudQuality == 3) {
-                        maxSteps = 48;
-                        lightSteps = 6;
-                        useHighDetail = true;
-                        usePowder = true;
-                    }
-                    else if (cloudQuality >= 4) {
-                        maxSteps = 68;
-                        lightSteps = 8;
-                        useHighDetail = true;
-                        usePowder = true;
-                    }
-
-                    float marchLen = tEnd - tStart;
-                    float stepSize = marchLen / float(maxSteps);
-                    float jitter = interleavedGradientNoise(gl_FragCoord.xy + vec2(cloudTime * 13.7, cloudTime * 7.3));
-                    float dist = tStart + jitter * stepSize;
-
-                    float cosTheta = dot(viewDir, activeLightDir);
-                    float phase = mix(henyeyGreenstein(cosTheta, 0.72), henyeyGreenstein(cosTheta, -0.22), 0.36);
-                    float silverLining = 0.65 + phase * 4.2;
-
-                    vec3 scatteredLight = vec3(0.0);
-                    float transmittance = 1.0;
-                    float weightedDist = 0.0;
-                    float totalWeight = 0.0;
-                    float lightMarchDist = slabThickness * 0.75;
-                    float absorption = 0.0038;
-)") + std::string(R"(
-                    for (int i = 0; i < maxSteps; ++i) {
-                        if (transmittance < 0.015 || dist > tEnd) break;
-
-                        vec3 samplePos = cameraWorldPos + viewDir * dist;
-                        float heightFrac = clamp((samplePos.y - cloudBottom) / slabThickness, 0.0, 1.0);
-                        float density = sampleCloudDensity(samplePos, heightFrac, useDetail, useHighDetail);
-
-                        if (density > 0.002) {
-                            float opticalDepth = 0.0;
-                            float lStepBase = lightMarchDist / float(lightSteps);
-                            float lDist = lStepBase * (0.35 + 0.35 * jitter);
-
-                            for (int j = 0; j < lightSteps; ++j) {
-                                vec3 lPos = samplePos + activeLightDir * lDist;
-                                if (lPos.y >= cloudTop || lPos.y <= cloudBottom) break;
-                                float lHeightFrac = clamp((lPos.y - cloudBottom) / slabThickness, 0.0, 1.0);
-                                float lStep = lStepBase * (0.65 + 0.45 * float(j));
-                                opticalDepth += sampleCloudDensity(lPos, lHeightFrac, false, false) * lStep;
-                                lDist += lStep;
-                            }
-
-                            float sunEnergy = 0.68 * exp(-opticalDepth * absorption * 1.45)
-                                            + 0.32 * exp(-opticalDepth * absorption * 0.35);
-                            if (usePowder) {
-                                float powder = 1.0 - 0.52 * exp(-opticalDepth * absorption * 2.6);
-                                float powderBlend = mix(powder, 1.0, smoothstep(0.0, 0.75, cosTheta));
-                                sunEnergy *= mix(0.75, 1.25, powderBlend);
-                            }
-
-                            float ambientHeight = mix(0.18, 1.0, smoothstep(0.05, 0.90, heightFrac));
-                            vec3 ambient = mix(bottomAmbient, topAmbient, ambientHeight);
-                            vec3 sampleLight = ambient + directLightColor * (sunEnergy * silverLining * 0.85);
-
-                            float stepTrans = exp(-density * stepSize * absorption);
-                            float contribWeight = transmittance * (1.0 - stepTrans);
-                            scatteredLight += sampleLight * contribWeight;
-                            weightedDist += dist * contribWeight;
-                            totalWeight += contribWeight;
-                            transmittance *= stepTrans;
-                        }
-
-                        dist += stepSize;
-                    }
-
-                    if (totalWeight > 0.0005) {
-                        float avgDist = weightedDist / totalWeight;
-                        float horizonFade = 1.0 - smoothstep(maxDist * 0.32, maxDist, avgDist);
-                        float elevationFade = smoothstep(-0.02, 0.09, abs(viewDir.y));
-                        float cloudAlpha = clamp((1.0 - transmittance) * horizonFade * mix(0.35, 1.0, elevationFade), 0.0, 1.0);
-                        vec3 cloudColor = scatteredLight / max(1.0 - transmittance, 1e-4);
-                        cloudColor = cloudColor / (vec3(1.0) + cloudColor * 0.28);
-                        vec3 hazeColor = texture(skyboxTexture, viewDir).rgb * skyColor;
-                        cloudColor = mix(hazeColor, cloudColor, horizonFade);
-                        result = mix(result, cloudColor, cloudAlpha);
-                    }
-                }
-
-                if (cloudQuality >= 4 && viewDir.y > 0.03) {
-                    float cirrusHeight = cloudTop + 1400.0;
-                    if (cameraWorldPos.y < cirrusHeight) {
-                        float tCirrus = (cirrusHeight - cameraWorldPos.y) / viewDir.y;
-                        if (tCirrus < 38000.0) {
-                            vec3 cPos = cameraWorldPos + viewDir * tCirrus;
-                            vec2 cWind = vec2(cloudWindX, cloudWindZ) * (cloudTime * 0.45);
-                            vec2 cUV = cPos.xz * (max(cloudScale, 1e-6) * 0.95) + cWind;
-                            float cWarp = texture(noiseTexture, vec3(cUV * 1.6, 0.61)).g;
-                            float cNoise = texture(noiseTexture, vec3(cUV * vec2(2.4, 0.85) + vec2(cWarp * 0.35, -cWarp * 0.2), 0.77)).b;
-                            float cirrus = smoothstep(0.60, 0.90, cNoise) * smoothstep(0.03, 0.22, viewDir.y);
-                            cirrus *= (1.0 - smoothstep(14000.0, 38000.0, tCirrus));
-                            vec3 cirrusColor = mix(topAmbient * 1.15, directLightColor * 1.1, 0.55);
-                            result = mix(result, cirrusColor, clamp(cirrus * 0.32 * clamp(cloudCover + 0.25, 0.0, 1.0), 0.0, 0.38));
-                        }
-                    }
-                }
+            if (compositeClouds) {
+                vec2 screenUV = clamp((gl_FragCoord.xy - viewportOrigin) * viewportInvSize, 0.0, 1.0);
+                vec4 cloud = sampleCloudsFiltered(screenUV);
+                result = result * (1.0 - clamp(cloud.a, 0.0, 1.0)) + cloud.rgb;
             }
 
             FragColor = vec4(result, 1.0);
         }
     )");
 
+    const std::string cloudFragmentSrc = std::string(R"(#version 330 core
+        out vec4 FragColor;
+        in vec3 WorldPos;
+
+        uniform int cloudQuality;
+        uniform sampler3D noiseTexture;
+        uniform vec3 cloudWind;
+        uniform float cloudTime;
+        uniform float cloudScale;
+        uniform float cloudBottom;
+        uniform float cloudTop;
+        uniform float cloudDensity;
+        uniform float cloudCover;
+        uniform vec3 cameraWorldPos;
+        uniform vec3 sunDir;
+        uniform vec3 moonDir;
+        uniform vec3 sunColor;
+
+        float remap(float value, float inMin, float inMax, float outMin, float outMax) {
+            float t = clamp((value - inMin) / max(inMax - inMin, 1e-4), 0.0, 1.0);
+            return mix(outMin, outMax, t);
+        }
+
+        float interleavedGradientNoise(vec2 pixel) {
+            return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+        }
+
+        float henyeyGreenstein(float cosTheta, float g) {
+            float g2 = g * g;
+            float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
+            return (1.0 - g2) / (12.5663706 * pow(denom, 1.5));
+        }
+
+        float macroWeather2D(vec2 p) {
+            float w = sin(p.x * 6.2831 + cos(p.y * 5.13)) * 0.30
+                    + sin(p.y * 6.2831 - sin(p.x * 4.37)) * 0.30
+                    + sin((p.x + p.y) * 9.42 + 1.7) * 0.20
+                    + cos((p.x - p.y) * 11.7 - 0.8) * 0.20;
+            return w * 0.42 + 0.50;
+        }
+
+        float sampleCloudBase(vec3 pos, float heightFrac, vec3 windOffset, vec3 shear,
+                              float baseScale, float coverBias, out vec4 shapeOut) {
+            shapeOut = vec4(0.0);
+            float layerProfile = smoothstep(0.0, 0.16, heightFrac) * (1.0 - smoothstep(0.62, 1.0, heightFrac));
+            if (layerProfile <= 0.001) return 0.0;
+
+            vec2 macroUV = pos.xz * (baseScale * 0.28) + windOffset.xz * 0.35;
+            float macroWeather = macroWeather2D(macroUV);
+
+            vec3 shapeCoord = vec3(pos.x, (pos.y - cloudBottom) * 1.65, pos.z) * baseScale + windOffset + shear * heightFrac;
+            shapeOut = texture(noiseTexture, shapeCoord);
+            float baseFbm = shapeOut.g * 0.625 + shapeOut.b * 0.25 + shapeOut.a * 0.125;
+            float baseCloud = remap(shapeOut.r, 0.24 + (1.0 - baseFbm) * 0.26, 0.86, 0.0, 1.0);
+
+            float anvilShrink = mix(0.0, 0.20, smoothstep(0.45, 1.0, heightFrac));
+            float coverage = clamp(mix(0.20, 0.90, coverBias) + (macroWeather - 0.5) * 0.62 - anvilShrink, 0.02, 0.98);
+            return remap(baseCloud * layerProfile, 1.0 - coverage, 1.0, 0.0, 1.0);
+        }
+
+        float erodeCloudDetail(vec3 pos, float heightFrac, float shaped, vec4 shapeSample,
+                               vec3 windOffset, float baseScale, bool useHighDetail) {
+            vec3 detailCoord = pos * (baseScale * 4.2) - windOffset * 1.8 + vec3(0.17, 0.31, 0.43);
+            if (useHighDetail) {
+                detailCoord += (shapeSample.gba * 2.0 - 1.0) * (0.16 * (1.0 - heightFrac * 0.5));
+            }
+            vec4 detailSample = texture(noiseTexture, detailCoord);
+            float detailFbm = detailSample.g * 0.55 + detailSample.b * 0.30 + detailSample.a * 0.15;
+            float detailMod = mix(detailFbm, 1.0 - detailFbm, clamp(heightFrac * 4.0, 0.0, 1.0));
+            float erodeStrength = useHighDetail ? 0.34 : 0.25;
+            return remap(shaped, detailMod * erodeStrength, 1.0, 0.0, 1.0);
+        }
+)") + std::string(R"(
+        void main() {
+            float vLen = length(WorldPos);
+            if (vLen <= 1e-5 || cloudQuality <= 0 || cloudTop <= cloudBottom + 1.0) {
+                FragColor = vec4(0.0);
+                return;
+            }
+            vec3 viewDir = WorldPos / vLen;
+
+            if (cameraWorldPos.y < cloudBottom && viewDir.y <= 0.004) {
+                FragColor = vec4(0.0);
+                return;
+            }
+
+            float slabThickness = cloudTop - cloudBottom;
+            float invSlab = 1.0 / slabThickness;
+            int maxSteps = 16;
+            int lightSteps = 2;
+            float maxDist = 18000.0;
+            float maxSlabMult = 5.5;
+            float detailMaxDist = 12000.0;
+            bool useDetail = true;
+            bool useHighDetail = false;
+            bool usePowder = false;
+
+            if (cloudQuality == 1) {
+                maxSteps = 10;
+                lightSteps = 0;
+                maxDist = 14000.0;
+                maxSlabMult = 4.0;
+                detailMaxDist = 0.0;
+                useDetail = false;
+            }
+            else if (cloudQuality >= 3) {
+                maxSteps = 26;
+                lightSteps = 3;
+                maxDist = 22000.0;
+                maxSlabMult = 7.2;
+                detailMaxDist = 15000.0;
+                useHighDetail = true;
+                usePowder = true;
+            }
+
+            float tStart = 0.0;
+            float tEnd = -1.0;
+            if (abs(viewDir.y) > 0.002) {
+                float tBottom = (cloudBottom - cameraWorldPos.y) / viewDir.y;
+                float tTop = (cloudTop - cameraWorldPos.y) / viewDir.y;
+                tStart = max(min(tBottom, tTop), 0.0);
+                tEnd = min(max(tBottom, tTop), maxDist);
+            }
+            else if (cameraWorldPos.y >= cloudBottom && cameraWorldPos.y <= cloudTop) {
+                tStart = 0.0;
+                tEnd = maxDist;
+            }
+
+            float sunHeight = sunDir.y;
+            float dayFactor = smoothstep(-0.18, 0.25, sunHeight);
+            float sunsetFactor = smoothstep(-0.12, 0.08, sunHeight) * (1.0 - smoothstep(0.12, 0.42, sunHeight));
+            float nightFactor = 1.0 - smoothstep(-0.22, -0.02, sunHeight);
+            vec3 activeLightDir = (sunHeight < -0.06) ? moonDir : sunDir;
+
+            vec3 dayLight = mix(vec3(0.95, 0.93, 0.90), sunColor, 0.45);
+            vec3 sunsetLight = vec3(1.45, 0.68, 0.40) * max(sunColor, vec3(0.45, 0.30, 0.20));
+            vec3 moonLight = vec3(0.32, 0.42, 0.68) * max(nightFactor, 0.15);
+            vec3 directLightColor = mix(moonLight, mix(dayLight, sunsetLight, sunsetFactor), dayFactor);
+
+            vec3 dayTopAmb = vec3(0.44, 0.54, 0.72);
+            vec3 dayBotAmb = vec3(0.22, 0.27, 0.40);
+            vec3 sunsetTopAmb = vec3(0.56, 0.38, 0.58);
+            vec3 sunsetBotAmb = vec3(0.20, 0.15, 0.28);
+            vec3 nightTopAmb = vec3(0.09, 0.12, 0.22);
+            vec3 nightBotAmb = vec3(0.04, 0.05, 0.10);
+            vec3 topAmbient = mix(nightTopAmb, mix(dayTopAmb, sunsetTopAmb, sunsetFactor), dayFactor);
+            vec3 bottomAmbient = mix(nightBotAmb, mix(dayBotAmb, sunsetBotAmb, sunsetFactor), dayFactor);
+
+            vec3 windOffset = cloudWind * (cloudTime * 1.15);
+            vec3 shear = clamp(cloudWind, vec3(-0.002), vec3(0.002)) * 24.0;
+            float baseScale = max(cloudScale, 1e-6) * 1.85;
+            float coverBias = clamp(cloudCover, 0.0, 1.0);
+            float densityScale = max(cloudDensity, 0.0);
+
+            vec4 outPremul = vec4(0.0);
+)") + std::string(R"(
+            if (tEnd > tStart + 1.0 && densityScale > 1e-4) {
+                float marchLen = min(tEnd - tStart, slabThickness * maxSlabMult);
+                float marchEnd = tStart + marchLen;
+                float stepSize = marchLen / float(maxSteps);
+                float jitter = interleavedGradientNoise(gl_FragCoord.xy);
+                float dist = tStart + jitter * stepSize;
+
+                float cosTheta = dot(viewDir, activeLightDir);
+                float phase = mix(henyeyGreenstein(cosTheta, 0.72), henyeyGreenstein(cosTheta, -0.22), 0.36);
+                float silverLining = (cloudQuality == 1) ? (0.78 + clamp(phase, 0.0, 1.2) * 2.1) : (0.65 + phase * 4.2);
+
+                vec3 scatteredLight = vec3(0.0);
+                float transmittance = 1.0;
+                float weightedDist = 0.0;
+                float totalWeight = 0.0;
+                float lightMarchDist = slabThickness * 0.70;
+                float absorption = 0.0038;
+                int emptyStreak = 0;
+                bool fastStepping = false;
+
+                for (int i = 0; i < maxSteps; ++i) {
+                    if (transmittance < 0.02 || dist > marchEnd) break;
+
+                    float curStep = fastStepping ? (stepSize * 1.75) : stepSize;
+                    vec3 samplePos = cameraWorldPos + viewDir * dist;
+                    float heightFrac = clamp((samplePos.y - cloudBottom) * invSlab, 0.0, 1.0);
+                    vec4 shapeSample;
+                    float shaped = sampleCloudBase(samplePos, heightFrac, windOffset, shear, baseScale, coverBias, shapeSample);
+
+                    if (shaped > 0.002) {
+                        if (fastStepping) {
+                            dist = max(tStart, dist - stepSize * 0.55);
+                            samplePos = cameraWorldPos + viewDir * dist;
+                            heightFrac = clamp((samplePos.y - cloudBottom) * invSlab, 0.0, 1.0);
+                            shaped = sampleCloudBase(samplePos, heightFrac, windOffset, shear, baseScale, coverBias, shapeSample);
+                            fastStepping = false;
+                            curStep = stepSize;
+                        }
+                        emptyStreak = 0;
+
+                        if (useDetail && shaped > 0.015 && dist < detailMaxDist) {
+                            shaped = erodeCloudDetail(samplePos, heightFrac, shaped, shapeSample, windOffset, baseScale, useHighDetail);
+                        }
+                        else if (!useDetail) {
+                            shaped = remap(shaped, 0.14, 1.0, 0.0, 1.0);
+                        }
+
+                        float density = max(shaped, 0.0) * densityScale;
+                        if (density > 0.002) {
+                            float opticalDepth = 0.0;
+                            vec4 unusedShape;
+                            if (lightSteps == 0) {
+                                vec3 lPos = samplePos + activeLightDir * 210.0;
+                                float lFrac = clamp((lPos.y - cloudBottom) * invSlab, 0.0, 1.0);
+                                opticalDepth = sampleCloudBase(lPos, lFrac, windOffset, shear, baseScale, coverBias, unusedShape) * densityScale * 320.0;
+                            }
+                            else {
+                                float lStepBase = lightMarchDist / float(lightSteps);
+                                float lDist = lStepBase * (0.35 + 0.30 * jitter);
+                                for (int j = 0; j < lightSteps; ++j) {
+                                    vec3 lPos = samplePos + activeLightDir * lDist;
+                                    if (lPos.y >= cloudTop || lPos.y <= cloudBottom) break;
+                                    float lFrac = clamp((lPos.y - cloudBottom) * invSlab, 0.0, 1.0);
+                                    float lStep = lStepBase * (0.70 + 0.55 * float(j));
+                                    opticalDepth += sampleCloudBase(lPos, lFrac, windOffset, shear, baseScale, coverBias, unusedShape) * densityScale * lStep;
+                                    lDist += lStep;
+                                }
+                            }
+)") + std::string(R"(
+                            float sunEnergy = 0.68 * exp(-opticalDepth * absorption * 1.45)
+                                            + 0.32 * exp(-opticalDepth * absorption * 0.35);
+                            if (lightSteps == 0) {
+                                sunEnergy *= mix(0.65, 1.08, heightFrac);
+                            }
+                            else if (usePowder) {
+                                float powder = 1.0 - 0.48 * exp(-opticalDepth * absorption * 2.5);
+                                float powderBlend = mix(powder, 1.0, smoothstep(0.0, 0.75, cosTheta));
+                                sunEnergy *= mix(0.76, 1.24, powderBlend);
+                            }
+
+                            float ambientHeight = mix(0.18, 1.0, smoothstep(0.05, 0.90, heightFrac));
+                            vec3 ambient = mix(bottomAmbient, topAmbient, ambientHeight);
+                            vec3 sampleLight = ambient + directLightColor * (sunEnergy * silverLining * 0.85);
+
+                            float stepTrans = exp(-density * curStep * absorption);
+                            float contribWeight = transmittance * (1.0 - stepTrans);
+                            scatteredLight += sampleLight * contribWeight;
+                            weightedDist += dist * contribWeight;
+                            totalWeight += contribWeight;
+                            transmittance *= stepTrans;
+                        }
+                    }
+                    else {
+                        emptyStreak += 1;
+                        if (emptyStreak >= 2 && cloudQuality >= 2) {
+                            fastStepping = true;
+                        }
+                    }
+
+                    dist += curStep;
+                }
+
+                if (totalWeight > 0.0005) {
+                    float avgDist = weightedDist / totalWeight;
+                    float horizonFade = 1.0 - smoothstep(maxDist * 0.30, maxDist * 0.96, avgDist);
+                    float elevationFade = smoothstep(0.004, 0.11, abs(viewDir.y));
+                    float cloudAlpha = clamp((1.0 - transmittance) * horizonFade * elevationFade, 0.0, 1.0);
+                    vec3 cloudColor = scatteredLight / max(1.0 - transmittance, 1e-4);
+                    cloudColor = cloudColor / (vec3(1.0) + cloudColor * 0.28);
+                    outPremul = vec4(cloudColor * cloudAlpha, cloudAlpha);
+                }
+            }
+
+            if (cloudQuality >= 3 && viewDir.y > 0.04 && outPremul.a < 0.96) {
+                float cirrusHeight = cloudTop + 1400.0;
+                if (cameraWorldPos.y < cirrusHeight) {
+                    float tCirrus = (cirrusHeight - cameraWorldPos.y) / viewDir.y;
+                    if (tCirrus < 34000.0) {
+                        vec3 cPos = cameraWorldPos + viewDir * tCirrus;
+                        vec2 cUV = cPos.xz * (baseScale * 0.52) + cloudWind.xz * (cloudTime * 0.45);
+                        float cWarp = macroWeather2D(cUV * 1.4);
+                        float cNoise = texture(noiseTexture, vec3(cUV * vec2(2.2, 0.85) + vec2(cWarp * 0.25, -cWarp * 0.15), 0.77)).b;
+                        float cirrus = smoothstep(0.62, 0.90, cNoise) * smoothstep(0.04, 0.22, viewDir.y);
+                        cirrus *= (1.0 - smoothstep(14000.0, 34000.0, tCirrus));
+                        float ca = clamp(cirrus * 0.28 * clamp(coverBias + 0.25, 0.0, 1.0), 0.0, 0.34);
+                        vec3 cirrusColor = mix(topAmbient * 1.15, directLightColor * 1.05, 0.55);
+                        cirrusColor = cirrusColor / (vec3(1.0) + cirrusColor * 0.25);
+                        outPremul.rgb += cirrusColor * ca * (1.0 - outPremul.a);
+                        outPremul.a = clamp(outPremul.a + ca * (1.0 - outPremul.a), 0.0, 1.0);
+                    }
+                }
+            }
+
+            FragColor = outPremul;
+        }
+    )");
+
     if (!skyboxShader.loadFromSource(skyboxVertexSrc, skyboxFragmentSrc)) {
         std::cerr << "Failed to load skybox shader" << std::endl;
         return false;
+    }
+
+    cloudShaderReady = cloudShader.loadFromSource(skyboxVertexSrc, cloudFragmentSrc);
+    if (!cloudShaderReady) {
+        std::cerr << "Failed to load cloud shader; clouds disabled" << std::endl;
     }
 
     float vertices[] = {
@@ -656,43 +815,127 @@ void Skybox::render(std::shared_ptr<Camera> camera,
 {
     if (!camera || !thisDim) return;
 
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_FALSE);
-    skyboxShader.use();
-
     Matrix4 view = camera->getViewMatrix();
     view.data[12] = 0; view.data[13] = 0; view.data[14] = 0;
     Matrix4 proj = camera->getProjectionMatrix();
 
+    int count = std::min(static_cast<int>(bodies.size()), 4);
+    Vector3 sunDir(0.0f, 1.0f, 0.0f);
+    Vector3 moonDir(0.0f, -1.0f, 0.0f);
+    Vector3 sunColor(1.0f, 0.96f, 0.90f);
+    bool hasMoonDir = false;
+
+    for (int i = 0; i < count; ++i) {
+        const auto& body = bodies[i];
+        if (!body || !body->sourceLight) continue;
+        Vector3 dir = Vector3(body->sourceLight->direction.x, -body->sourceLight->direction.y, -body->sourceLight->direction.z);
+        if (std::abs(dir.x) < 1e-4f) dir.x = 0.01f;
+        if (std::abs(dir.z) < 1e-4f) dir.z = 0.01f;
+        Vector3 normDir = safeNormalizeVec(dir, Vector3(0.0f, 1.0f, 0.0f));
+        if (i == 0 || body->name == "Sun") {
+            sunDir = normDir;
+            sunColor = body->sourceLight->color;
+        }
+        else if (i == 1 || body->name == "Moon") {
+            moonDir = normDir;
+            hasMoonDir = true;
+        }
+    }
+    if (!hasMoonDir) {
+        moonDir = -sunDir;
+    }
+
+    const int clampedQuality = std::clamp(cloudQuality, 0, 3);
+    bool renderClouds = thisDim->hasClouds && clampedQuality > 0 && noise3DTexture != 0 && cloudShaderReady;
+    GLint prevViewport[4] = { 0, 0, 1280, 720 };
+
+    if (renderClouds) {
+        GLint prevFbo = 0;
+        GLfloat prevClear[4] = { 0.2f, 0.2f, 0.2f, 1.0f };
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClear);
+        const GLboolean wasDepth = glIsEnabled(GL_DEPTH_TEST);
+        const GLboolean wasBlend = glIsEnabled(GL_BLEND);
+        const GLboolean wasCull = glIsEnabled(GL_CULL_FACE);
+
+        int targetW = 0;
+        int targetH = 0;
+        getCloudTargetSize(std::max(prevViewport[2], 1), std::max(prevViewport[3], 1), clampedQuality, targetW, targetH);
+
+        if (ensureCloudFramebuffer(targetW, targetH)) {
+            glBindFramebuffer(GL_FRAMEBUFFER, cloudFBO);
+            glViewport(0, 0, cloudWidth, cloudHeight);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_BLEND);
+            glDisable(GL_CULL_FACE);
+            glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+
+            cloudShader.use();
+            cloudShader.setUniform("projection", proj);
+            cloudShader.setUniform("view", view);
+            glActiveTexture(GL_TEXTURE5);
+            glBindTexture(GL_TEXTURE_3D, noise3DTexture);
+            cloudShader.setUniform("noiseTexture", 5);
+            cloudShader.setUniform("cloudQuality", clampedQuality);
+            cloudShader.setUniform("cloudWind", thisDim->cloudsWind);
+            cloudShader.setUniform("cloudTime", cloudTime);
+            cloudShader.setUniform("cloudScale", thisDim->cloudsScale);
+            cloudShader.setUniform("cloudBottom", cloudBottom);
+            cloudShader.setUniform("cloudTop", cloudTop);
+            cloudShader.setUniform("cloudDensity", thisDim->cloudsDensity);
+            cloudShader.setUniform("cloudCover", thisDim->cloudsCover);
+            cloudShader.setUniform("cameraWorldPos", camera->position);
+            cloudShader.setUniform("sunDir", sunDir);
+            cloudShader.setUniform("moonDir", moonDir);
+            cloudShader.setUniform("sunColor", sunColor);
+
+            glBindVertexArray(VAO);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+            glBindVertexArray(0);
+        }
+        else {
+            renderClouds = false;
+        }
+
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+        glClearColor(prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+        if (wasCull) glEnable(GL_CULL_FACE);
+        if (wasBlend) glEnable(GL_BLEND);
+        if (wasDepth) glEnable(GL_DEPTH_TEST);
+    }
+
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    skyboxShader.use();
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, cubemapTexture);
     skyboxShader.setUniform("skyboxTexture", 0);
-
-    int count = std::min(static_cast<int>(bodies.size()), 4);
     skyboxShader.setUniform("numCelestialBodies", count);
     skyboxShader.setUniform("projection", proj);
     skyboxShader.setUniform("view", view);
     skyboxShader.setUniform("skyColor", thisDim->skyColor);
+    skyboxShader.setUniform("sunColor", sunColor);
     skyboxShader.setUniform("sunGlowIntensity", thisDim->sunGlowIntensity);
+    skyboxShader.setUniform("compositeClouds", renderClouds ? 1 : 0);
+    skyboxShader.setUniform("cloudTexture", 6);
 
-    const int clampedQuality = std::clamp(cloudQuality, 0, 4);
-    const bool renderClouds = thisDim->hasClouds && clampedQuality > 0 && noise3DTexture != 0;
-    skyboxShader.setUniform("cloudsEnabled", renderClouds);
     if (renderClouds) {
-        glActiveTexture(GL_TEXTURE5);
-        glBindTexture(GL_TEXTURE_3D, noise3DTexture);
-        skyboxShader.setUniform("noiseTexture", 5);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, cloudColorTex);
         skyboxShader.setUniform("cloudQuality", clampedQuality);
-        skyboxShader.setUniform("cloudWindX", thisDim->cloudsWind.x);
-        skyboxShader.setUniform("cloudWindY", thisDim->cloudsWind.y);
-        skyboxShader.setUniform("cloudWindZ", thisDim->cloudsWind.z);
-        skyboxShader.setUniform("cloudTime", cloudTime);
-        skyboxShader.setUniform("cloudBottom", cloudBottom);
-        skyboxShader.setUniform("cloudTop", cloudTop);
-        skyboxShader.setUniform("cloudDensity", thisDim->cloudsDensity);
-        skyboxShader.setUniform("cloudCover", thisDim->cloudsCover);
-        skyboxShader.setUniform("cloudScale", thisDim->cloudsScale);
-        skyboxShader.setUniform("cameraWorldPos", camera->position);
+        skyboxShader.setUniform("viewportOrigin",
+            static_cast<float>(prevViewport[0]),
+            static_cast<float>(prevViewport[1]));
+        skyboxShader.setUniform("viewportInvSize",
+            1.0f / static_cast<float>(std::max(prevViewport[2], 1)),
+            1.0f / static_cast<float>(std::max(prevViewport[3], 1)));
+        skyboxShader.setUniform("cloudTexelSize",
+            1.0f / static_cast<float>(std::max(cloudWidth, 1)),
+            1.0f / static_cast<float>(std::max(cloudHeight, 1)));
     }
 
     for (int i = 0; i < count; ++i) {
@@ -709,15 +952,13 @@ void Skybox::render(std::shared_ptr<Camera> camera,
         skyboxShader.setUniform("celestialDirections[" + std::to_string(i) + "]", dir);
         skyboxShader.setUniform("celestialSizes[" + std::to_string(i) + "]", body->size);
         skyboxShader.setUniform("celestialSoftness[" + std::to_string(i) + "]", body->softness);
-        if (body->name == "Sun") {
-            skyboxShader.setUniform("sunColor", body->sourceLight->color);
-        }
     }
 
     glBindVertexArray(VAO);
     glDrawArrays(GL_TRIANGLES, 0, 36);
     glBindVertexArray(0);
 
+    glActiveTexture(GL_TEXTURE0);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
 }
@@ -727,6 +968,8 @@ void Skybox::cleanup() const {
     if (VBO) glDeleteBuffers(1, &VBO);
     if (cubemapTexture) glDeleteTextures(1, &cubemapTexture);
     if (noise3DTexture) glDeleteTextures(1, &noise3DTexture);
+    if (cloudFBO) glDeleteFramebuffers(1, &cloudFBO);
+    if (cloudColorTex) glDeleteTextures(1, &cloudColorTex);
 }
 
 void Skybox::updateDayNightCycle(float deltaTime) {

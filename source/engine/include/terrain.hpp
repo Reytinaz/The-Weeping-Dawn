@@ -161,8 +161,8 @@ private:
     std::vector<Vector3> m_caveFloorNormals;
     std::vector<Vector3> m_caveCeilNormals;
     std::vector<float> m_caveSkyVis;
+    std::vector<float> m_caveEntranceBlend;
 
-    void generateCaves(int seed);
     void clearCaves();
     float sampleUnblurredSurfaceHeight(float worldX, float worldZ) const;
     void resolveCaveMaterialIndices(int& outRockMat, int& outGroundMat) const;

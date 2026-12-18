@@ -38,7 +38,9 @@ public:
 
     static Vector3 clampLightDirection(const Vector3& lightDir);
     Vector3 getEffectiveLightDir() const { return effectiveLightDir; }
+    void setQuality(int newResolution, int newActiveCascades);
     int getResolution() const { return resolution; }
+    int getActiveCascades() const { return activeCascades; }
 
     const std::vector<Cascade>& getCascades() const { return cascades; }
     const std::vector<float>& getCascadeDistances() const { return cascadeDistances; }
@@ -51,6 +53,8 @@ public:
     }
 private:
     int resolution;
+    int activeCascades = MAX_CASCADES;
+    bool initialized = false;
     Shader depthShader;
     ChunkManager* chunkManager;
     Vector3 effectiveLightDir;

@@ -176,13 +176,12 @@ std::string formatFpsLimit(int limit, bool vsync) {
     return std::to_string(limit) + " FPS";
 }
 
-std::string formatCloudsQuality(int quality) {
+std::string formatQualityLevel(int quality) {
     switch (quality) {
     case 0: return "OFF";
     case 1: return "LOW";
     case 2: return "MEDIUM";
     case 3: return "HIGH";
-    case 4: return "ULTRA";
     default: return "MEDIUM";
     }
 }
@@ -423,25 +422,27 @@ void GameUI::buildSettingsMenu() {
         applyAndFormatSettings();
     });
 
-    addToggleRow(gfxCard, "Shadows", "Dynamic Shadows", 0.505f, engine.usrSettings.shadowsEnabled, shadowsToggle, [this](bool v) {
-        engine.usrSettings.shadowsEnabled = v;
+    makeLabel(gfxCard, "ShadowsQualityLbl", font, "Shadows Quality", 16, { 0.06f, 0.502f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
+    shadowsQualityBtn = makeButton(gfxCard, "ShadowsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.505f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    shadowsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
+        engine.usrSettings.shadowsQuality = (engine.usrSettings.shadowsQuality + 1) % 4;
         applyAndFormatSettings();
-    });
+    };
 
-    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.605f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
+    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 16, { 0.06f, 0.605f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
+    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.608f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    cloudsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
+        engine.usrSettings.cloudsQuality = (engine.usrSettings.cloudsQuality + 1) % 4;
+        applyAndFormatSettings();
+    };
+
+    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.715f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
         engine.usrSettings.vsync = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 16, { 0.06f, 0.715f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
-    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.718f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
-    cloudsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
-        engine.usrSettings.cloudsQuality = (engine.usrSettings.cloudsQuality + 1) % 5;
-        applyAndFormatSettings();
-    };
-
-    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 16, { 0.06f, 0.825f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
-    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.828f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 16, { 0.06f, 0.818f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
+    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.821f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
     fpsLimitBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         static constexpr int kPresets[] = { 30, 60, 120, 144, 0 };
         int nextIdx = 0;
@@ -834,8 +835,11 @@ void GameUI::applyAndFormatSettings() {
     if (fovValueText) fovValueText->text->setString(std::to_string(static_cast<int>(std::round(s.fov))) + " deg");
     if (gammaValueText) gammaValueText->text->setString(formatFloat(s.gamma, 2));
     if (sensValueText) sensValueText->text->setString(formatFloat(s.mouse_sensivity, 2));
+    if (shadowsQualityBtn) {
+        shadowsQualityBtn->text->setString(formatQualityLevel(s.shadowsQuality));
+    }
     if (cloudsQualityBtn) {
-        cloudsQualityBtn->text->setString(formatCloudsQuality(s.cloudsQuality));
+        cloudsQualityBtn->text->setString(formatQualityLevel(s.cloudsQuality));
     }
     if (fpsLimitBtn) {
         fpsLimitBtn->text->setString(formatFpsLimit(s.fpsLimit, s.vsync));
@@ -848,7 +852,6 @@ void GameUI::syncSettingsControls() {
     if (viewDistSlider) viewDistSlider->setValue(s.view_distance, false);
     if (fovSlider) fovSlider->setValue(s.fov, false);
     if (gammaSlider) gammaSlider->setValue(s.gamma, false);
-    if (shadowsToggle) shadowsToggle->setChecked(s.shadowsEnabled, false);
     if (vsyncToggle) vsyncToggle->setChecked(s.vsync, false);
     if (sensSlider) sensSlider->setValue(s.mouse_sensivity, false);
     if (invertYToggle) invertYToggle->setChecked(s.invert_y, false);

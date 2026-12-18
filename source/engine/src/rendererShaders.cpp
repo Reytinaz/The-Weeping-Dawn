@@ -107,6 +107,7 @@ std::string buildMainFragmentShader(int maxCascades) {
         uniform float cascadeTexelSizes[)" + std::to_string(cascades) + R"(];
         uniform float cascadeDepthRanges[)" + std::to_string(cascades) + R"(];
         uniform int numCascades;
+        uniform int shadowFilterMode;
         uniform float shadowStrength;
         uniform vec3 shadowLightDir;
 
@@ -181,7 +182,20 @@ std::string buildMainFragmentShader(int maxCascades) {
             depthBias = clamp(depthBias, 0.00005, 0.005);
             float compareDepth = clamp(projCoords.z - depthBias, 0.0, 1.0);
 
+            if (shadowFilterMode <= 0) {
+                return sampleShadowMap(idx, vec3(projCoords.xy, compareDepth));
+            }
+
             vec2 invTexSize = getShadowMapTexel(idx);
+            if (shadowFilterMode == 1) {
+                vec2 o = invTexSize * 0.55;
+                float lit = sampleShadowMap(idx, vec3(projCoords.xy + vec2(-o.x, -o.y), compareDepth))
+                          + sampleShadowMap(idx, vec3(projCoords.xy + vec2( o.x, -o.y), compareDepth))
+                          + sampleShadowMap(idx, vec3(projCoords.xy + vec2(-o.x,  o.y), compareDepth))
+                          + sampleShadowMap(idx, vec3(projCoords.xy + vec2( o.x,  o.y), compareDepth));
+                return lit * 0.25;
+            }
+
             float lit = 0.0;
             for (int x = -1; x <= 1; ++x) {
                 for (int y = -1; y <= 1; ++y) {

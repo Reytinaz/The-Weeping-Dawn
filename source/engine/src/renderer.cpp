@@ -17,6 +17,22 @@ float smoothstepFloat(float edge0, float edge1, float x) {
     float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
+
+struct ShadowQualityPreset {
+    int resolution;
+    int cascades;
+    float distScale;
+    int filterMode;
+};
+
+ShadowQualityPreset getShadowPreset(int quality) {
+    switch (quality) {
+    case 1: return { 1024, 1, 0.55f, 0 };
+    case 2: return { 2048, 2, 0.80f, 1 };
+    case 3: return { 4096, MAX_CASCADES, 1.00f, 2 };
+    default: return { 1024, 1, 0.0f, 0 };
+    }
+}
 }
 
 Renderer::Renderer(int w, int h)
@@ -73,7 +89,9 @@ void Renderer::initFramebuffers() {
 
 bool Renderer::init() {
     shader = std::make_unique<Shader>();
-    shadowMap = std::make_unique<ShadowMap>(4096);
+    const ShadowQualityPreset initShadow = getShadowPreset(shadowsQuality > 0 ? shadowsQuality : 2);
+    shadowMap = std::make_unique<ShadowMap>(initShadow.resolution);
+    shadowMap->setQuality(initShadow.resolution, initShadow.cascades);
     postProcess = std::make_unique<PostProcess>(width, height);
 
     const std::string vertex = RendererShaders::buildMainVertexShader();
@@ -149,6 +167,14 @@ void Renderer::setSize(int w, int h) {
 
 void Renderer::setDebug(bool b) {
     debugEnabled = b;
+}
+
+void Renderer::setShadowsQuality(int quality) {
+    shadowsQuality = std::clamp(quality, 0, 3);
+    if (shadowMap && shadowsQuality > 0) {
+        const ShadowQualityPreset preset = getShadowPreset(shadowsQuality);
+        shadowMap->setQuality(preset.resolution, preset.cascades);
+    }
 }
 
 void Renderer::clear() {
@@ -235,16 +261,18 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
 
     Vector3 sunTravelDir = globalLight->getWorldDirection();
     float sunElevation = -sunTravelDir.y;
+    const bool shadowsOn = shadowsQuality > 0;
+    const ShadowQualityPreset shadowPreset = getShadowPreset(shadowsQuality);
     bool mainLightActive = globalLight->enabled && globalLight->type == DIRECTIONAL_LIGHT;
-    float shadowStrength = (shadowsEnabled && mainLightActive)
+    float shadowStrength = (shadowsOn && mainLightActive)
         ? smoothstepFloat(0.03f, 0.22f, sunElevation)
         : 0.0f;
 
     // Keep shadow distance independent of sun angle so cascade radii stay stable.
     float maxShadowFar = std::max(30.0f, camera->farPlane);
-    float shadowDist = std::clamp(viewDistance * 160.0f, 30.0f, maxShadowFar);
+    float shadowDist = std::clamp(viewDistance * 160.0f * shadowPreset.distScale, 30.0f, maxShadowFar);
 
-    if (shadowsEnabled && shadowStrength > 0.001f) {
+    if (shadowsOn && shadowStrength > 0.001f) {
         shadowMap->render(objects, *camera, globalLight, shadowDist);
     }
 
@@ -284,7 +312,8 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     }
 
     Vector3 shadowLightDir = (-shadowMap->getEffectiveLightDir()).normalized();
-    shader->setUniform("numCascades", shadowsEnabled ? MAX_CASCADES : 0);
+    shader->setUniform("numCascades", shadowsOn ? shadowMap->getActiveCascades() : 0);
+    shader->setUniform("shadowFilterMode", shadowPreset.filterMode);
     shader->setUniform("shadowStrength", shadowStrength);
     shader->setUniform("shadowLightDir", shadowLightDir);
 
@@ -317,7 +346,7 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
 }
 
 void Renderer::debugRenderCascade(int cascadeIndex) const {
-    if (!shadowMap || cascadeIndex < 0 || cascadeIndex >= MAX_CASCADES) return;
+    if (!shadowMap || cascadeIndex < 0 || cascadeIndex >= shadowMap->getActiveCascades()) return;
 
     glViewport(0, 0, 200, 200);
     glDisable(GL_DEPTH_TEST);

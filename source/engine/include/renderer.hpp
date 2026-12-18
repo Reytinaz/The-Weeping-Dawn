@@ -16,7 +16,7 @@ class Renderer {
 private:
     bool depthShaderLoaded = false;
     bool debugEnabled = false;
-    bool shadowsEnabled = true;
+    int shadowsQuality = 2;
     int width = 1280;
     int height = 720;
     unsigned int whiteTexture = 0;
@@ -62,8 +62,10 @@ public:
     bool init();
     void setSize(int w, int h);
     void setDebug(bool b);
-    void setShadowsEnabled(bool enabled) { shadowsEnabled = enabled; }
-    bool areShadowsEnabled() const { return shadowsEnabled; }
+    void setShadowsQuality(int quality);
+    int getShadowsQuality() const { return shadowsQuality; }
+    void setShadowsEnabled(bool enabled) { setShadowsQuality(enabled ? 2 : 0); }
+    bool areShadowsEnabled() const { return shadowsQuality > 0; }
     int getActiveLightCount() const { return lightManager.getTotalLights(); }
     void clear();
     void render(const std::vector<std::shared_ptr<Object3D>>& objects, const std::vector<std::shared_ptr<SourceLight>>& lights, float viewDistance, float gamma);
