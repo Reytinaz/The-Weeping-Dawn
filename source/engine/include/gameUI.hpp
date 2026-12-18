@@ -80,6 +80,7 @@ private:
     std::shared_ptr<Text> gammaValueText;
     std::shared_ptr<Toggle> shadowsToggle;
     std::shared_ptr<Toggle> vsyncToggle;
+    std::shared_ptr<Button> cloudsQualityBtn;
     std::shared_ptr<Button> fpsLimitBtn;
     std::shared_ptr<Slider> sensSlider;
     std::shared_ptr<Text> sensValueText;

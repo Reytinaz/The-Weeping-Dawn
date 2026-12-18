@@ -1,7 +1,9 @@
 #include "gameUI.hpp"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <random>
@@ -16,13 +18,13 @@ namespace Theme {
     const sf::Color InsetBg(13, 12, 20, 235);
     const sf::Color Border(88, 79, 112, 195);
     const sf::Color BorderSubtle(62, 56, 82, 170);
-    const sf::Color Accent(204, 138, 88, 255);
-    const sf::Color AccentText(228, 170, 122, 255);
+    const sf::Color Accent(154, 102, 232, 255);
+    const sf::Color AccentText(198, 162, 252, 255);
 
-    const sf::Color PrimaryNormal(162, 100, 66, 245);
-    const sf::Color PrimaryHover(190, 122, 84, 255);
-    const sf::Color PrimaryPressed(128, 76, 48, 255);
-    const sf::Color PrimaryOutline(236, 184, 140, 225);
+    const sf::Color PrimaryNormal(114, 68, 188, 245);
+    const sf::Color PrimaryHover(140, 88, 222, 255);
+    const sf::Color PrimaryPressed(84, 48, 146, 255);
+    const sf::Color PrimaryOutline(208, 178, 255, 228);
 
     const sf::Color SecondaryNormal(34, 31, 47, 238);
     const sf::Color SecondaryHover(52, 47, 70, 248);
@@ -36,12 +38,12 @@ namespace Theme {
 
     const sf::Color RowNormal(28, 26, 40, 232);
     const sf::Color RowHover(42, 38, 58, 245);
-    const sf::Color RowSelected(60, 44, 52, 248);
-    const sf::Color RowSelectedOutline(216, 152, 102, 255);
+    const sf::Color RowSelected(54, 38, 86, 248);
+    const sf::Color RowSelectedOutline(174, 128, 246, 255);
 
-    const sf::Color TextPrimary(242, 238, 232, 255);
-    const sf::Color TextSecondary(182, 174, 194, 255);
-    const sf::Color TextMuted(132, 124, 146, 255);
+    const sf::Color TextPrimary(242, 238, 248, 255);
+    const sf::Color TextSecondary(182, 174, 198, 255);
+    const sf::Color TextMuted(132, 124, 150, 255);
     const sf::Color TextError(236, 126, 126, 255);
     const sf::Color TextOk(170, 218, 168, 255);
 }
@@ -87,7 +89,7 @@ void styleButton(const std::shared_ptr<Button>& btn, ButtonVariant variant) {
         btn->pressedColor = Theme::PrimaryPressed;
         btn->selectedColor = Theme::PrimaryHover;
         btn->normalOutlineColor = Theme::PrimaryOutline;
-        btn->hoverOutlineColor = sf::Color(255, 224, 194, 245);
+        btn->hoverOutlineColor = sf::Color(232, 212, 255, 245);
         btn->selectedOutlineColor = Theme::PrimaryOutline;
         break;
     case ButtonVariant::Secondary:
@@ -173,6 +175,17 @@ std::string formatFpsLimit(int limit, bool vsync) {
     if (limit <= 0) return "UNLIMITED";
     return std::to_string(limit) + " FPS";
 }
+
+std::string formatCloudsQuality(int quality) {
+    switch (quality) {
+    case 0: return "OFF";
+    case 1: return "LOW";
+    case 2: return "MEDIUM";
+    case 3: return "HIGH";
+    case 4: return "ULTRA";
+    default: return "MEDIUM";
+    }
+}
 } // namespace
 
 GameUI::GameUI(Engine& engineRef, const sf::Font& fontRef)
@@ -204,36 +217,31 @@ void GameUI::buildBackdrop() {
 void GameUI::buildMainMenu() {
     menuUI = engine.scene.interface->addChild<Container>("MenuUI");
 
-    auto panel = makePanel(menuUI, "MenuPanel", { 0.06f, 0.13f }, { 0.34f, 0.74f }, 10, Theme::PanelBg, Theme::Border, 1.0f);
-    makePanel(panel, "AccentBar", { 0.0f, 0.0f }, { 1.0f, 0.007f }, 11, Theme::Accent);
+    auto panel = makePanel(menuUI, "MenuPanel", { 0.06f, 0.17f }, { 0.34f, 0.66f }, 10, Theme::PanelBg, Theme::Border, 1.0f);
+    makePanel(panel, "AccentBar", { 0.0f, 0.0f }, { 1.0f, 0.008f }, 11, Theme::Accent);
 
-    makeLabel(panel, "Eyebrow", font, "SANDBOX ENGINE", 13, { 0.10f, 0.09f }, { 0.80f, 0.04f }, 12, Theme::AccentText);
-    makeLabel(panel, "TitleLine1", font, "THE WEEPING", 38, { 0.10f, 0.145f }, { 0.82f, 0.09f }, 12, Theme::TextPrimary);
-    makeLabel(panel, "TitleLine2", font, "DAWN", 44, { 0.10f, 0.225f }, { 0.82f, 0.10f }, 12, Theme::AccentText);
-    makeLabel(panel, "Subtitle", font, "Explore procedural worlds in twilight.", 15, { 0.10f, 0.33f }, { 0.82f, 0.05f }, 12, Theme::TextSecondary);
+    makeLabel(panel, "TitleLine1", font, "THE WEEPING", 40, { 0.10f, 0.115f }, { 0.82f, 0.10f }, 12, Theme::TextPrimary);
+    makeLabel(panel, "TitleLine2", font, "DAWN", 46, { 0.10f, 0.21f }, { 0.82f, 0.115f }, 12, Theme::AccentText);
 
-    makePanel(panel, "Divider", { 0.10f, 0.41f }, { 0.80f, 0.002f }, 12, Theme::BorderSubtle);
+    makePanel(panel, "Divider", { 0.10f, 0.37f }, { 0.80f, 0.002f }, 12, Theme::BorderSubtle);
 
-    auto playBtn = makeButton(panel, "Play", font, "PLAY", 20, { 0.10f, 0.47f }, { 0.80f, 0.095f }, 14, ButtonVariant::Primary);
+    auto playBtn = makeButton(panel, "Play", font, "PLAY", 20, { 0.10f, 0.445f }, { 0.80f, 0.115f }, 14, ButtonVariant::Primary);
     playBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         refreshWorldsList();
         showScreen(MenuScreen::WORLDS);
     };
 
-    auto settingsBtn = makeButton(panel, "Settings", font, "SETTINGS", 20, { 0.10f, 0.595f }, { 0.80f, 0.095f }, 14, ButtonVariant::Secondary);
+    auto settingsBtn = makeButton(panel, "Settings", font, "SETTINGS", 20, { 0.10f, 0.595f }, { 0.80f, 0.115f }, 14, ButtonVariant::Secondary);
     settingsBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         settingsReturnScreen = MenuScreen::MAIN;
         syncSettingsControls();
         showScreen(MenuScreen::SETTINGS);
     };
 
-    auto exitBtn = makeButton(panel, "Exit", font, "EXIT", 20, { 0.10f, 0.72f }, { 0.80f, 0.095f }, 14, ButtonVariant::Secondary);
+    auto exitBtn = makeButton(panel, "Exit", font, "EXIT", 20, { 0.10f, 0.745f }, { 0.80f, 0.115f }, 14, ButtonVariant::Secondary);
     exitBtn->onClick = [](Engine& eng, std::shared_ptr<Button>&) {
         eng.exit();
     };
-
-    makeLabel(panel, "Hint", font, "WASD Move   Space Jump   R Spawn Light   F5 Debug", 12,
-              { 0.10f, 0.89f }, { 0.80f, 0.05f }, 12, Theme::TextMuted, 3, 3);
 }
 
 void GameUI::buildWorldsMenu() {
@@ -397,36 +405,43 @@ void GameUI::buildSettingsMenu() {
     auto gfxCard = makePanel(panel, "GraphicsCard", { 0.04f, 0.18f }, { 0.44f, 0.68f }, 11, Theme::CardBg, Theme::BorderSubtle, 1.0f);
     makeLabel(gfxCard, "Heading", font, "GRAPHICS", 13, { 0.06f, 0.045f }, { 0.88f, 0.045f }, 12, Theme::AccentText);
 
-    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.12f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
+    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.105f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
                  viewDistSlider, viewDistValueText, [this](float v) {
         engine.usrSettings.view_distance = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Fov", "Field of View", 0.27f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
+    addSliderRow(gfxCard, "Fov", "Field of View", 0.235f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
                  fovSlider, fovValueText, [this](float v) {
         engine.usrSettings.fov = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Gamma", "Gamma", 0.42f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
+    addSliderRow(gfxCard, "Gamma", "Gamma", 0.365f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
                  gammaSlider, gammaValueText, [this](float v) {
         engine.usrSettings.gamma = v;
         applyAndFormatSettings();
     });
 
-    addToggleRow(gfxCard, "Shadows", "Dynamic Shadows", 0.59f, engine.usrSettings.shadowsEnabled, shadowsToggle, [this](bool v) {
+    addToggleRow(gfxCard, "Shadows", "Dynamic Shadows", 0.505f, engine.usrSettings.shadowsEnabled, shadowsToggle, [this](bool v) {
         engine.usrSettings.shadowsEnabled = v;
         applyAndFormatSettings();
     });
 
-    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.70f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
+    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.605f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
         engine.usrSettings.vsync = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 16, { 0.06f, 0.815f }, { 0.56f, 0.075f }, 13, Theme::TextPrimary);
-    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.818f }, { 0.32f, 0.07f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 16, { 0.06f, 0.715f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
+    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.718f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    cloudsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
+        engine.usrSettings.cloudsQuality = (engine.usrSettings.cloudsQuality + 1) % 5;
+        applyAndFormatSettings();
+    };
+
+    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 16, { 0.06f, 0.825f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
+    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.828f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
     fpsLimitBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         static constexpr int kPresets[] = { 30, 60, 120, 144, 0 };
         int nextIdx = 0;
@@ -760,8 +775,17 @@ void GameUI::createWorldFromInputs() {
     }
     else {
         std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<int> dist(1, 999999999);
+        const auto nowTicks = static_cast<uint64_t>(
+            std::chrono::high_resolution_clock::now().time_since_epoch().count()
+        );
+        std::seed_seq seq{
+            rd(),
+            rd(),
+            static_cast<unsigned int>(nowTicks & 0xFFFFFFFFULL),
+            static_cast<unsigned int>((nowTicks >> 32) & 0xFFFFFFFFULL)
+        };
+        std::mt19937 gen(seq);
+        std::uniform_int_distribution<int> dist(1, 2147483646);
         seed = dist(gen);
     }
 
@@ -810,6 +834,9 @@ void GameUI::applyAndFormatSettings() {
     if (fovValueText) fovValueText->text->setString(std::to_string(static_cast<int>(std::round(s.fov))) + " deg");
     if (gammaValueText) gammaValueText->text->setString(formatFloat(s.gamma, 2));
     if (sensValueText) sensValueText->text->setString(formatFloat(s.mouse_sensivity, 2));
+    if (cloudsQualityBtn) {
+        cloudsQualityBtn->text->setString(formatCloudsQuality(s.cloudsQuality));
+    }
     if (fpsLimitBtn) {
         fpsLimitBtn->text->setString(formatFpsLimit(s.fpsLimit, s.vsync));
         fpsLimitBtn->enabled = !s.vsync;

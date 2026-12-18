@@ -7,23 +7,23 @@
 #include "material.hpp"
 
 struct BiomeNoiseParams {
-    float baseFreq = 0.02f;      // базова€ частота (0.01 - очень плавно, 0.02 - равнины, 0.05 - холмы)
-    int octaves = 4;         // количество октав (3-4 дл€ м€гких форм, 5-6 дл€ деталей)
-    float persistence = 0.4f;   // персистенци€ (0.3 - гладко, 0.5 - средне)
-    float amplitude = 10.0f;     // амплитуда (высота)
+    float baseFreq = 0.02f;
+    int octaves = 4;
+    float persistence = 0.4f;
+    float amplitude = 10.0f;
 
     float minHeight = 0.0f;
     float maxHeight = 2.0f;
 
-    float roughness = 0.65f;      // шероховатость (0.3 - очень гладко, 1.0 - остро)
-    float redistribution = 1.0f;  // перераспределение высот (>1 - сглаживает низины, <1 - сглаживает пики)
-    float erosion = 0.2f;         // сила эрозии (0-1)
+    float roughness = 0.65f;
+    float redistribution = 1.0f;
+    float erosion = 0.2f;
 
     enum NoiseType {
-        STANDARD,    // обычный Perlin
-        RIDGED,      // хребтовый (горы)
-        BILLOW,      // округлый (холмы)
-        TERRACES     // террасы
+        STANDARD,
+        RIDGED,
+        BILLOW,
+        TERRACES
     } noiseType = STANDARD;
 };
 

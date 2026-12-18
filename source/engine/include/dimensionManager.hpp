@@ -8,6 +8,9 @@
 #include "unordered_map"
 #include "map"
 #include "biome.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 
 struct CelestialBody {
     std::string name;
@@ -19,6 +22,45 @@ struct CelestialBody {
 };
 
 class Dimension {
+private:
+    static uint64_t splitMix64(uint64_t x) {
+        x += 0x9E3779B97F4A7C15ULL;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+        return x ^ (x >> 31);
+    }
+
+    static uint64_t hashCell2D(int64_t x, int64_t z, uint64_t seed) {
+        uint64_t h = seed ^ (static_cast<uint64_t>(x) * 0x9E3779B185EBCA87ULL);
+        h = splitMix64(h);
+        h ^= static_cast<uint64_t>(z) * 0xC2B2AE3D27D4EB4FULL;
+        return splitMix64(h);
+    }
+
+    static double hashToUnitDouble(uint64_t h) {
+        return static_cast<double>(h >> 11) * (1.0 / 9007199254740992.0);
+    }
+
+    static double hashValueNoise2D(double x, double z, uint64_t seed) {
+        const double fx = std::floor(x);
+        const double fz = std::floor(z);
+        const int64_t ix = static_cast<int64_t>(fx);
+        const int64_t iz = static_cast<int64_t>(fz);
+        const double tx = x - fx;
+        const double tz = z - fz;
+        const double u = tx * tx * (3.0 - 2.0 * tx);
+        const double v = tz * tz * (3.0 - 2.0 * tz);
+
+        const double n00 = hashToUnitDouble(hashCell2D(ix, iz, seed));
+        const double n10 = hashToUnitDouble(hashCell2D(ix + 1, iz, seed));
+        const double n01 = hashToUnitDouble(hashCell2D(ix, iz + 1, seed));
+        const double n11 = hashToUnitDouble(hashCell2D(ix + 1, iz + 1, seed));
+
+        const double nx0 = n00 + (n10 - n00) * u;
+        const double nx1 = n01 + (n11 - n01) * u;
+        return (nx0 + (nx1 - nx0) * v) * 2.0 - 1.0;
+    }
+
 public:
     Dimension(const std::string& name);
     ~Dimension();
@@ -35,7 +77,11 @@ public:
     std::map<int64_t, std::shared_ptr<Terrain>> chunks;
 
     std::vector<std::shared_ptr<Biome>> biomes;
-    float biomeScale = 0.002f;
+    float biomeScale = 0.0018f;
+    bool cavesEnabled = true;
+    uint64_t biomeSeed = 0;
+    double biomeOffsetX = 0.0;
+    double biomeOffsetZ = 0.0;
 
     mutable std::shared_ptr<MaterialSet> mergedMaterialSet;
     mutable std::unordered_map<std::string, int> mergedMaterialIndexMap;
@@ -59,12 +105,70 @@ public:
     Vector3 nightSkyColor = Vector3(0.01f, 0.01f, 0.04f);
     std::string mainLightSource = "Sun";
 
+    void setSeed(unsigned int seed) {
+        biomeSeed = splitMix64(static_cast<uint64_t>(seed) ^ 0xD1B54A32D192ED03ULL);
+        const uint64_t ox = splitMix64(biomeSeed ^ 0x9E3779B97F4A7C15ULL);
+        const uint64_t oz = splitMix64(biomeSeed ^ 0xBF58476D1CE4E5B9ULL);
+        const uint64_t fx = splitMix64(biomeSeed ^ 0x94D049BB133111EBULL);
+        const uint64_t fz = splitMix64(biomeSeed ^ 0x369DEA0F31A53F85ULL);
+        const int64_t cellShiftX = static_cast<int64_t>(ox & 0xFFFFFULL) - 0x80000LL;
+        const int64_t cellShiftZ = static_cast<int64_t>(oz & 0xFFFFFULL) - 0x80000LL;
+        biomeOffsetX = static_cast<double>(cellShiftX) + (0.20 + 0.60 * hashToUnitDouble(fx));
+        biomeOffsetZ = static_cast<double>(cellShiftZ) + (0.20 + 0.60 * hashToUnitDouble(fz));
+    }
+
     int getBiomeIndexAt(float worldX, float worldZ, const PerlinNoise* noise) const {
-        if (biomes.empty() || !noise) return -1;
-        float biomeNoise = noise->noise(worldX * biomeScale, worldZ * biomeScale);
-        float t = (biomeNoise + 1.0f) * 0.5f;
-        int index = static_cast<int>(t * biomes.size());
-        return std::clamp(index, 0, static_cast<int>(biomes.size()) - 1);
+        (void)noise;
+        const size_t count = biomes.size();
+        if (count == 0) return -1;
+        if (count == 1) return 0;
+
+        const double scale = static_cast<double>(std::clamp(biomeScale, 0.0001f, 0.02f));
+        const double sx = static_cast<double>(worldX) * scale + biomeOffsetX;
+        const double sz = static_cast<double>(worldZ) * scale + biomeOffsetZ;
+
+        // Multi-octave infinite-period domain warp for organic, non-repeating biome borders.
+        const uint64_t warpSeedX1 = biomeSeed ^ 0x243F6A8885A308D3ULL;
+        const uint64_t warpSeedZ1 = biomeSeed ^ 0x13198A2E03707344ULL;
+        const uint64_t warpSeedX2 = biomeSeed ^ 0xA4093822299F31D0ULL;
+        const uint64_t warpSeedZ2 = biomeSeed ^ 0x082EFA98EC4E6C89ULL;
+
+        const double wx = sx
+            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedX1) * 0.24
+            + hashValueNoise2D(sx * 3.10 + 17.3, sz * 3.10 - 9.7, warpSeedX2) * 0.09;
+        const double wz = sz
+            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedZ1) * 0.24
+            + hashValueNoise2D(sx * 3.10 - 11.4, sz * 3.10 + 23.1, warpSeedZ2) * 0.09;
+
+        const int64_t baseCx = static_cast<int64_t>(std::floor(wx));
+        const int64_t baseCz = static_cast<int64_t>(std::floor(wz));
+
+        const uint64_t siteSeed = biomeSeed ^ 0x452821E638D01377ULL;
+        int64_t bestCx = baseCx;
+        int64_t bestCz = baseCz;
+        double bestDistSq = 1e30;
+
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int64_t cx = baseCx + dx;
+                const int64_t cz = baseCz + dz;
+                const uint64_t h = hashCell2D(cx, cz, siteSeed);
+                const uint64_t h2 = splitMix64(h);
+                const double siteX = static_cast<double>(cx) + (0.12 + 0.76 * hashToUnitDouble(h));
+                const double siteZ = static_cast<double>(cz) + (0.12 + 0.76 * hashToUnitDouble(h2));
+                const double ddx = wx - siteX;
+                const double ddz = wz - siteZ;
+                const double dSq = ddx * ddx + ddz * ddz;
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestCx = cx;
+                    bestCz = cz;
+                }
+            }
+        }
+
+        const uint64_t pick = hashCell2D(bestCx, bestCz, biomeSeed ^ 0xBE5466CF34E90C6CULL);
+        return static_cast<int>(pick % static_cast<uint64_t>(count));
     }
     std::shared_ptr<Biome> getBiomeAt(float worldX, float worldZ, std::shared_ptr<PerlinNoise> noise) const {
         int index = getBiomeIndexAt(worldX, worldZ, noise.get());
@@ -94,7 +198,7 @@ public:
         float blendRadius) const {
         std::vector<BiomeBlend> result;
         const size_t biomeCount = biomes.size();
-        if (biomeCount == 0 || !noise) return result;
+        if (biomeCount == 0) return result;
         if (biomeCount == 1) {
             result.push_back({ biomes[0], 1.0f });
             return result;

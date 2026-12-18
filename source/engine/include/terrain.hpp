@@ -27,10 +27,19 @@ struct Structure {
 };
 
 struct MaterialWeight {
-    float matBL = 0.0f;  // материал для bottom-left угла
-    float matBR = 0.0f;  // материал для bottom-right угла
-    float matTL = 0.0f;  // материал для top-left угла
-    float matTR = 0.0f;  // материал для top-right угла
+    float matBL = 0.0f;
+    float matBR = 0.0f;
+    float matTL = 0.0f;
+    float matTR = 0.0f;
+};
+
+struct CaveColumn {
+    bool valid = false;
+    bool hasCave = false;
+    bool isOpen = false;
+    float surfaceY = 0.0f;
+    float caveFloor = 0.0f;
+    float caveCeil = 0.0f;
 };
 
 class PerlinNoise {
@@ -60,6 +69,10 @@ public:
     float getHeightAt(float worldX, float worldZ) const;
     float getWorldHeightAt(float worldX, float worldZ) const;
     float getHeightScale() const { return m_heightScale; }
+    bool hasCaves() const { return m_hasCaves; }
+    CaveColumn sampleCaveColumn(float worldX, float worldZ) const;
+    float getFloorHeightAt(float worldX, float worldZ, float refY) const;
+    bool isCaveEntranceAt(float worldX, float worldZ) const;
 
     void setMaterialSet(std::shared_ptr<MaterialSet> materialSet);
     void smoothHeights(int iterations);
@@ -141,6 +154,18 @@ private:
     std::shared_ptr<MaterialSet> m_materialSet;
     std::vector<int> m_materialIndices;
     std::vector<MaterialWeight> m_materialWeights;
+
+    bool m_hasCaves = false;
+    std::vector<float> m_caveFloor;
+    std::vector<float> m_caveCeil;
+    std::vector<Vector3> m_caveFloorNormals;
+    std::vector<Vector3> m_caveCeilNormals;
+    std::vector<float> m_caveSkyVis;
+
+    void generateCaves(int seed);
+    void clearCaves();
+    float sampleUnblurredSurfaceHeight(float worldX, float worldZ) const;
+    void resolveCaveMaterialIndices(int& outRockMat, int& outGroundMat) const;
 
     Vector3 minBound;
     Vector3 maxBound;

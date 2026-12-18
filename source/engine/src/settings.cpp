@@ -12,6 +12,7 @@ void GameSettings::clamp() {
     fov = std::clamp(fov, 45.0f, 100.0f);
     gamma = std::clamp(gamma, 0.6f, 2.2f);
     texuresSize = std::clamp(texuresSize, 0.1f, 2.0f);
+    cloudsQuality = std::clamp(cloudsQuality, 0, 4);
     if (fpsLimit < 0) fpsLimit = 0;
     if (fpsLimit > 360) fpsLimit = 360;
 }
@@ -41,6 +42,7 @@ bool GameSettings::load(const std::string& path) {
         texuresSize = j.value("texuresSize", texuresSize);
         invert_y = j.value("invert_y", invert_y);
         shadowsEnabled = j.value("shadowsEnabled", shadowsEnabled);
+        cloudsQuality = j.value("cloudsQuality", cloudsQuality);
         vsync = j.value("vsync", vsync);
         fpsLimit = j.value("fpsLimit", fpsLimit);
         showHieararchy = j.value("showHieararchy", showHieararchy);
@@ -72,6 +74,7 @@ bool GameSettings::save(const std::string& path) const {
     j["texuresSize"] = sanitized.texuresSize;
     j["invert_y"] = sanitized.invert_y;
     j["shadowsEnabled"] = sanitized.shadowsEnabled;
+    j["cloudsQuality"] = sanitized.cloudsQuality;
     j["vsync"] = sanitized.vsync;
     j["fpsLimit"] = sanitized.fpsLimit;
     j["showHieararchy"] = sanitized.showHieararchy;

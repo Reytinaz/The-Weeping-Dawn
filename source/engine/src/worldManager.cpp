@@ -573,6 +573,8 @@ static json dimensionToJson(std::shared_ptr<Dimension> dim) {
     j["cloudsScale"] = dim->cloudsScale;
     j["cloudsWind"] = { dim->cloudsWind.x, dim->cloudsWind.y, dim->cloudsWind.z };
     j["noiseParams"] = { dim->noiseParams[0], dim->noiseParams[1], dim->noiseParams[2] };
+    j["cavesEnabled"] = dim->cavesEnabled;
+    j["biomeScale"] = dim->biomeScale;
     j["celestialBodies"] = json::array();
     j["biomes"] = json::array();
 
@@ -610,6 +612,8 @@ static std::shared_ptr<Dimension> jsonToDimension(const json& j, const std::stri
     dim->cloudsCover = j.value("cloudsCover", 0.5f);
     dim->cloudsDensity = j.value("cloudsDensity", 1.0f);
     dim->cloudsScale = j.value("cloudsScale", 0.00003f);
+    dim->cavesEnabled = j.value("cavesEnabled", true);
+    dim->biomeScale = std::clamp(j.value("biomeScale", dim->biomeScale), 0.0001f, 0.02f);
 
     if (j.contains("cloudsWind") && j["cloudsWind"].is_array() && j["cloudsWind"].size() >= 3) {
         const auto& sp = j["cloudsWind"];
@@ -1095,6 +1099,8 @@ bool WorldManager::createNewWorld(const std::string& filename,
     dimJson["cloudsDensity"] = 0.8f;
     dimJson["cloudsCover"] = 0.4f;
     dimJson["cloudsWind"] = { 0.001f, 0.0f, 0.001f };
+    dimJson["cavesEnabled"] = true;
+    dimJson["biomeScale"] = 0.0018f;
 
     auto materialSet = MaterialPresets::createOverworldSet();
     dimJson["materialSet"] = materialSetToJson(materialSet);

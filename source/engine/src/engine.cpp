@@ -295,6 +295,15 @@ void Engine::applySettings() {
 			}
 		}
 	}
+	if (currentDimension && currentDimension->skybox) {
+		currentDimension->skybox->cloudQuality = usrSettings.cloudsQuality;
+	}
+	for (auto& [dimName, dim] : dimensions) {
+		(void)dimName;
+		if (dim && dim->skybox) {
+			dim->skybox->cloudQuality = usrSettings.cloudsQuality;
+		}
+	}
 }
 
 void Engine::returnToMenu(bool saveCurrentWorld) {
@@ -782,7 +791,7 @@ void Engine::renderHierarchy() {
 	if (!fontLoaded) return;
 
 	sf::Text title(font, "SCENE HIERARCHY", 15);
-	title.setFillColor(sf::Color(224, 168, 120));
+	title.setFillColor(sf::Color(198, 162, 252));
 	title.setPosition(sf::Vector2f(startX, startY));
 	window->draw(title);
 	startY += lineHeight + 8.0f;
@@ -821,12 +830,14 @@ void Engine::loadDimension(const std::string& name, unsigned int seed, std::shar
 	}
 
 	auto& dimension = it->second;
+	dimension->setSeed(seed);
 
 	ownedPhysics = std::make_unique<Physics>();
 	dimension->chunkManager = &cm;
 	dimension->physics = ownedPhysics.get();
 	dimension->skybox = std::make_shared<Skybox>();
 	dimension->skybox->thisDim = dimension;
+	dimension->skybox->cloudQuality = usrSettings.cloudsQuality;
 
 	dimension->chunkManager->engine = this;
 	dimension->chunkManager->thisDim = dimension;

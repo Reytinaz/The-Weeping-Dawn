@@ -1,18 +1,16 @@
 #ifndef VECTOR4_HPP
 #define VECTOR4_HPP
 
-#include "matrix4.hpp"  // для умножения матрицы на вектор
+#include "matrix4.hpp"
 #include <cmath>
 
 struct Vector4 {
     float x, y, z, w;
 
-    // Конструкторы
     Vector4();
     Vector4(float x, float y, float z, float w = 1.0f);
     Vector4(const Vector3& v, float w = 1.0f);
 
-    // Арифметические операторы (inline для производительности)
     Vector4 operator+(const Vector4& other) const;
     Vector4 operator-(const Vector4& other) const;
     Vector4 operator*(float scalar) const;
@@ -23,22 +21,17 @@ struct Vector4 {
     Vector4& operator*=(float scalar);
     Vector4& operator/=(float scalar);
 
-    // Длина и нормализация (реализация в .cpp)
     float length() const;
     Vector4 normalized() const;
 
-    // Скалярное произведение
     float dot(const Vector4& other) const;
 
-    // Преобразование в Vector3
     Vector3 toVector3() const;
 
-    // Доступ по индексу
     float& operator[](int index);
     const float& operator[](int index) const;
 };
 
-// Умножение матрицы на вектор (оставляем inline, так как это просто формула)
 inline Vector4 operator*(const Matrix4& m, const Vector4& v) {
     const float* d = m.ptr();
     return Vector4(

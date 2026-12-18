@@ -218,7 +218,7 @@ bool Character::checkGrounded() const {
         }
     }
     if (chunkManager) {
-        float terrainY = chunkManager->getHeightAt(position.x, position.z);
+        float terrainY = chunkManager->getFloorHeightAt(position.x, position.z, position.y);
         if (bottomY <= terrainY + 0.15f) {
             return true;
         }

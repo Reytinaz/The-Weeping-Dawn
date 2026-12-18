@@ -278,11 +278,10 @@ Matrix4 Matrix4::inverse() const {
 
 Matrix4 Matrix4::operator*(const Matrix4& other) const {
     Matrix4 res;
-    for (int i = 0; i < 4; ++i) {           // строка i
-        for (int j = 0; j < 4; ++j) {       // столбец j
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
             float sum = 0;
             for (int k = 0; k < 4; ++k) {
-                // data[i][k] * other[k][j] в column-major: data[i + 4*k] * other[k + 4*j]
                 sum += data[i + 4 * k] * other.data[k + 4 * j];
             }
             res.data[i + 4 * j] = sum;
@@ -292,7 +291,6 @@ Matrix4 Matrix4::operator*(const Matrix4& other) const {
 }
 
 Vector3 Matrix4::operator*(const Vector3& v) const {
-    // Умножение матрицы на вектор (w считается равным 1)
     return Vector3(
         data[0] * v.x + data[4] * v.y + data[8] * v.z + data[12],
         data[1] * v.x + data[5] * v.y + data[9] * v.z + data[13],

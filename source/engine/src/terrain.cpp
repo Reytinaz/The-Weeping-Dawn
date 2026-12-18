@@ -4,6 +4,10 @@
 #include "biome.hpp"
 #include "engine.hpp"
 #include "glad.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
 
 PerlinNoise::PerlinNoise(unsigned int seed) {
     p.resize(512);
@@ -14,10 +18,195 @@ PerlinNoise::PerlinNoise(unsigned int seed) {
 }
 
 static float smoothstep(float edge0, float edge1, float x) {
-    float t = (x - edge0) / (edge1 - edge0);
+    float denom = edge1 - edge0;
+    if (std::abs(denom) <= 1e-6f) return (x >= edge1) ? 1.0f : 0.0f;
+    float t = (x - edge0) / denom;
     t = std::max(0.0f, std::min(1.0f, t));
     return t * t * (3.0f - 2.0f * t);
 }
+
+namespace {
+constexpr float kCaveCavityEps = 0.002f;
+constexpr float kCaveOpenEps = 0.002f;
+constexpr float kCaveBedrockY = -28.0f;
+
+uint64_t caveSplitMix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+uint64_t caveHash2D(int64_t x, int64_t z, uint64_t seed) {
+    uint64_t h = seed ^ (static_cast<uint64_t>(x) * 0x9E3779B185EBCA87ULL);
+    h = caveSplitMix64(h);
+    h ^= static_cast<uint64_t>(z) * 0xC2B2AE3D27D4EB4FULL;
+    return caveSplitMix64(h);
+}
+
+float caveHashFloat(uint64_t h) {
+    return static_cast<float>((h >> 40) & 0xFFFFFFULL) * (1.0f / 16777216.0f);
+}
+
+float caveValueNoise2D(double x, double z, uint64_t seed) {
+    const double fx = std::floor(x);
+    const double fz = std::floor(z);
+    const int64_t ix = static_cast<int64_t>(fx);
+    const int64_t iz = static_cast<int64_t>(fz);
+    const float tx = static_cast<float>(x - fx);
+    const float tz = static_cast<float>(z - fz);
+    const float u = tx * tx * (3.0f - 2.0f * tx);
+    const float v = tz * tz * (3.0f - 2.0f * tz);
+
+    const float n00 = caveHashFloat(caveHash2D(ix, iz, seed));
+    const float n10 = caveHashFloat(caveHash2D(ix + 1, iz, seed));
+    const float n01 = caveHashFloat(caveHash2D(ix, iz + 1, seed));
+    const float n11 = caveHashFloat(caveHash2D(ix + 1, iz + 1, seed));
+
+    const float nx0 = n00 + (n10 - n00) * u;
+    const float nx1 = n01 + (n11 - n01) * u;
+    return (nx0 + (nx1 - nx0) * v) * 2.0f - 1.0f;
+}
+
+float caveFbm2D(double x, double z, int octaves, uint64_t seed) {
+    float sum = 0.0f;
+    float amp = 1.0f;
+    float norm = 0.0f;
+    double freq = 1.0;
+    for (int i = 0; i < octaves; ++i) {
+        sum += caveValueNoise2D(x * freq, z * freq, seed + static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL) * amp;
+        norm += amp;
+        amp *= 0.5f;
+        freq *= 2.03;
+    }
+    return (norm > 0.0f) ? (sum / norm) : 0.0f;
+}
+
+struct CaveSample {
+    float floorY = 0.0f;
+    float ceilY = 0.0f;
+    float skyVis = 1.0f;
+    bool hasCavity = false;
+    bool isOpen = false;
+};
+
+CaveSample evaluateCaveField(float worldX, float worldZ, float surfaceY, uint64_t baseSeed) {
+    CaveSample out;
+    const double wx = static_cast<double>(worldX);
+    const double wz = static_cast<double>(worldZ);
+
+    const uint64_t warpSeedX = caveSplitMix64(baseSeed ^ 0x243F6A8885A308D3ULL);
+    const uint64_t warpSeedZ = caveSplitMix64(baseSeed ^ 0x13198A2E03707344ULL);
+    const uint64_t t1Seed = caveSplitMix64(baseSeed ^ 0xA4093822299F31D0ULL);
+    const uint64_t t2Seed = caveSplitMix64(baseSeed ^ 0x082EFA98EC4E6C89ULL);
+    const uint64_t chSeed = caveSplitMix64(baseSeed ^ 0x452821E638D01377ULL);
+    const uint64_t entSeed = caveSplitMix64(baseSeed ^ 0xBE5466CF34E90C6CULL);
+    const uint64_t depSeed = caveSplitMix64(baseSeed ^ 0xC0AC29B7C97C50DDULL);
+    const uint64_t detSeedF = caveSplitMix64(baseSeed ^ 0x3F84D5B5B5470917ULL);
+    const uint64_t detSeedC = caveSplitMix64(baseSeed ^ 0x9216D5D98979FB1BULL);
+
+    // Smooth domain warp for organic winding cave passages.
+    const double warpX = static_cast<double>(caveFbm2D(wx * 0.014, wz * 0.014, 2, warpSeedX)) * 18.0;
+    const double warpZ = static_cast<double>(caveFbm2D(wx * 0.014, wz * 0.014, 2, warpSeedZ)) * 18.0;
+    const double px = wx + warpX;
+    const double pz = wz + warpZ;
+
+    // Primary tunnel network (zero-contour band).
+    const float n1 = caveFbm2D(px * 0.0115, pz * 0.0115, 3, t1Seed);
+    const float d1 = std::abs(n1);
+    const float w1 = 0.056f;
+    float t1 = std::clamp(1.0f - d1 / w1, 0.0f, 1.0f);
+    t1 = (t1 > 0.0f) ? std::pow(t1, 0.52f) : 0.0f;
+
+    // Secondary rotated intersecting branch network.
+    const double rx = px * 0.6018 - pz * 0.7986;
+    const double rz = px * 0.7986 + pz * 0.6018;
+    const float n2 = caveFbm2D(rx * 0.0102 + 37.5, rz * 0.0102 - 19.2, 3, t2Seed);
+    const float d2 = std::abs(n2);
+    const float w2 = 0.050f;
+    float t2 = std::clamp(1.0f - d2 / w2, 0.0f, 1.0f);
+    t2 = (t2 > 0.0f) ? std::pow(t2, 0.52f) : 0.0f;
+
+    const float tunnelMask = std::max(t1, t2);
+
+    // Wider caverns anchored along existing tunnel intersections.
+    const float chNoise = caveFbm2D(wx * 0.0125 - 11.0, wz * 0.0125 + 29.0, 2, chSeed);
+    const float chamber = smoothstep(0.26f, 0.64f, chNoise) * smoothstep(0.05f, 0.35f, tunnelMask);
+
+    // Keep the immediate spawn area around (0, 0) solid ground.
+    const float distFromOrigin = std::sqrt(worldX * worldX + worldZ * worldZ);
+    const float spawnSafe = smoothstep(14.0f, 28.0f, distFromOrigin);
+
+    const float entNoise = caveFbm2D(wx * 0.0085 + 7.1, wz * 0.0085 - 13.4, 2, entSeed);
+    const float entrance = smoothstep(0.20f, 0.54f, entNoise) * spawnSafe;
+
+    const float depthNoise = caveFbm2D(wx * 0.0075, wz * 0.0075, 2, depSeed);
+    const float refSurf = std::clamp(surfaceY, -10.0f, 24.0f);
+    const float deepCenter = -9.5f + refSurf * 0.30f + depthNoise * 3.6f;
+    const float entranceCenter = surfaceY - 0.65f;
+    const float centerY = deepCenter + (entranceCenter - deepCenter) * entrance;
+
+    const float rawHalfHeight = (tunnelMask * 3.5f + chamber * 2.9f) * spawnSafe;
+    if (rawHalfHeight <= 0.02f) {
+        const float collapsed = std::min(centerY, surfaceY);
+        out.floorY = collapsed;
+        out.ceilY = collapsed;
+        out.isOpen = (surfaceY - collapsed) <= kCaveOpenEps;
+        if (out.isOpen) {
+            out.floorY = surfaceY;
+            out.ceilY = surfaceY;
+        }
+        out.hasCavity = false;
+        out.skyVis = 1.0f;
+        return out;
+    }
+
+    const float detailWeight = smoothstep(0.0f, 0.28f, tunnelMask);
+    const float floorDetail = caveFbm2D(wx * 0.075, wz * 0.075, 2, detSeedF) * 0.48f * detailWeight;
+    const float ceilDetail = caveFbm2D(wx * 0.068 + 5.2, wz * 0.068 - 8.7, 2, detSeedC) * 0.88f * detailWeight;
+
+    float floorY = centerY - rawHalfHeight * 0.80f + floorDetail;
+    float ceilY = centerY + rawHalfHeight * 1.18f + ceilDetail;
+
+    floorY = std::max(floorY, kCaveBedrockY);
+    ceilY = std::max(ceilY, floorY);
+    floorY = std::min(floorY, surfaceY);
+    ceilY = std::min(ceilY, surfaceY);
+
+    const bool isOpen = (surfaceY - ceilY) <= kCaveOpenEps;
+    if (isOpen) {
+        ceilY = surfaceY;
+    }
+
+    const bool hasCavity = (ceilY - floorY) > kCaveCavityEps;
+    if (!hasCavity) {
+        floorY = ceilY;
+    }
+
+    out.floorY = floorY;
+    out.ceilY = ceilY;
+    out.hasCavity = hasCavity;
+    out.isOpen = isOpen;
+
+    if (isOpen) {
+        out.skyVis = 1.0f;
+    }
+    else {
+        const float roofThickness = std::max(surfaceY - ceilY, 0.0f);
+        const float depthFade = 1.0f - smoothstep(0.0f, 4.5f, roofThickness);
+        const float mouthGlow = smoothstep(0.24f, 0.56f, entrance) * 0.65f;
+        out.skyVis = std::clamp(std::max(depthFade, mouthGlow), 0.05f, 1.0f);
+    }
+    return out;
+}
+
+std::string toLowerAscii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+} // namespace
 
 float PerlinNoise::fade(float t) {
     return t * t * t * (t * (t * 6 - 15) + 10);
@@ -318,7 +507,6 @@ void Terrain::computeNormalsWithNeighbors(std::shared_ptr<Terrain> leftNeighbor,
         for (int x = 0; x < m_width; ++x) {
             Vector3 normal(0, 0, 0);
 
-            float h = getHeight(x, z);
             float hx1 = getHeight(x + 1, z);
             float hx_1 = getHeight(x - 1, z);
             float hz1 = getHeight(x, z + 1);
@@ -352,8 +540,6 @@ void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFr
     // Precompute local->global material index mapping per biome to avoid per-vertex map/string allocations.
     struct BiomeMatLookup {
         const Biome* biome = nullptr;
-        bool isPlains = false;
-        bool isMountains = false;
         std::vector<int> globalIndices;
     };
 
@@ -364,8 +550,6 @@ void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFr
             BiomeMatLookup entry;
             entry.biome = b.get();
             if (b && b->materialSet) {
-                entry.isPlains = (b->name == "plains");
-                entry.isMountains = (b->name == "mountains");
                 entry.globalIndices.resize(b->materialSet->materials.size(), -1);
                 for (size_t i = 0; i < b->materialSet->materials.size(); ++i) {
                     const auto& matPtr = b->materialSet->materials[i];
@@ -392,64 +576,85 @@ void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFr
             float height = m_heights[idx];
 
             if (dimension) {
-                biomes = dimension->getBiomesAt(worldX, worldZ, noise, 12.0f);
+                biomes = dimension->getBiomesAt(worldX, worldZ, noise, 16.0f);
             }
             else {
                 biomes.clear();
                 biomes.push_back({ m_biome, 1.0f });
             }
 
-            int plainsMat = -1, mountainsMat = -1;
-            float plainsWeight = 0.0f, mountainsWeight = 0.0f;
-            float totalWeight = 0.0f;
+            int bestMat = -1;
+            int secondMat = -1;
+            float bestWeight = 0.0f;
+            float secondWeight = 0.0f;
 
             for (const auto& [biome, weight] : biomes) {
-                if (!biome || !biome->materialSet) continue;
+                if (!biome || !biome->materialSet || weight <= 0.0f) continue;
 
-                const BiomeMatLookup* lookup = nullptr;
-                for (const auto& candidate : lookups) {
-                    if (candidate.biome == biome.get()) {
-                        lookup = &candidate;
-                        break;
+                int globalIdx = -1;
+                if (materialKeyToIndex) {
+                    const BiomeMatLookup* lookup = nullptr;
+                    for (const auto& candidate : lookups) {
+                        if (candidate.biome == biome.get()) {
+                            lookup = &candidate;
+                            break;
+                        }
                     }
+                    if (!lookup) continue;
+                    int localMatIdx = biome->materialSet->getMaterialIndexAtHeight(height);
+                    if (localMatIdx < 0 || localMatIdx >= static_cast<int>(lookup->globalIndices.size())) continue;
+                    globalIdx = lookup->globalIndices[localMatIdx];
                 }
-                if (!lookup) continue;
-
-                int localMatIdx = biome->materialSet->getMaterialIndexAtHeight(height);
-                if (localMatIdx < 0 || localMatIdx >= static_cast<int>(lookup->globalIndices.size())) continue;
-                int globalIdx = lookup->globalIndices[localMatIdx];
+                else {
+                    globalIdx = biome->materialSet->getMaterialIndexAtHeight(height);
+                }
                 if (globalIdx < 0) continue;
 
-                if (lookup->isPlains) {
-                    plainsMat = globalIdx;
-                    plainsWeight += weight;
+                if (globalIdx == bestMat) {
+                    bestWeight += weight;
                 }
-                else if (lookup->isMountains) {
-                    mountainsMat = globalIdx;
-                    mountainsWeight += weight;
+                else if (globalIdx == secondMat) {
+                    secondWeight += weight;
+                    if (secondWeight > bestWeight) {
+                        std::swap(bestMat, secondMat);
+                        std::swap(bestWeight, secondWeight);
+                    }
                 }
-                else if (plainsMat == -1) {
-                    plainsMat = globalIdx;
-                    plainsWeight += weight;
+                else if (weight > bestWeight) {
+                    secondMat = bestMat;
+                    secondWeight = bestWeight;
+                    bestMat = globalIdx;
+                    bestWeight = weight;
                 }
-                totalWeight += weight;
+                else if (weight > secondWeight) {
+                    secondMat = globalIdx;
+                    secondWeight = weight;
+                }
             }
 
-            if (totalWeight <= 0.0f) {
+            if (bestMat < 0) {
                 m_materialWeights[idx] = { 0.0f, 0.0f, 0.0f, 0.0f };
                 continue;
             }
 
-            mountainsWeight /= totalWeight;
-            if (plainsMat == -1) plainsMat = mountainsMat;
-            if (mountainsMat == -1) mountainsMat = plainsMat;
-            if (plainsMat == -1) plainsMat = 0;
-            if (mountainsMat == -1) mountainsMat = 0;
+            float blend = 0.0f;
+            if (secondMat < 0 || secondWeight <= 1e-5f) {
+                secondMat = bestMat;
+                blend = 0.0f;
+            }
+            else {
+                // Keep material pair canonically ordered so interpolated indices stay stable across triangle edges.
+                if (bestMat > secondMat) {
+                    std::swap(bestMat, secondMat);
+                    std::swap(bestWeight, secondWeight);
+                }
+                blend = secondWeight / std::max(bestWeight + secondWeight, 1e-5f);
+            }
 
-            m_materialWeights[idx].matBL = static_cast<float>(plainsMat);
-            m_materialWeights[idx].matBR = static_cast<float>(mountainsMat);
-            m_materialWeights[idx].matTL = mountainsWeight;
-            m_materialWeights[idx].matTR = mountainsWeight;
+            m_materialWeights[idx].matBL = static_cast<float>(bestMat);
+            m_materialWeights[idx].matBR = static_cast<float>(secondMat);
+            m_materialWeights[idx].matTL = blend;
+            m_materialWeights[idx].matTR = blend;
         }
     }
 }
@@ -477,6 +682,7 @@ void Terrain::generate(float baseFreq, int octaves, float persistence, bool buil
             m_heights[z * m_width + x] = y * m_heightScale;
         }
     }
+    clearCaves();
     computeNormals();
     computeBounds();
 
@@ -487,6 +693,7 @@ void Terrain::generate(const std::vector<std::vector<float>>& heightmap, bool bu
     for (int z = 0; z < m_depth; ++z)
         for (int x = 0; x < m_width; ++x)
             m_heights[z * m_width + x] = heightmap[z][x] * m_heightScale;
+    clearCaves();
     computeNormals();
     computeBounds();
     if (buildBuffersNow) buildBuffers();
@@ -543,12 +750,139 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
     }
 
     applyGaussianBlur(4);
+    if (dimension && dimension->cavesEnabled) {
+        generateCaves(seed);
+    }
+    else {
+        clearCaves();
+    }
     computeNormals();
     computeBounds();
 
     if (biome->materialSet) {
         setMaterialSet(biome->materialSet);
     }
+}
+
+void Terrain::clearCaves() {
+    m_hasCaves = false;
+    m_caveFloor.clear();
+    m_caveCeil.clear();
+    m_caveFloorNormals.clear();
+    m_caveCeilNormals.clear();
+    m_caveSkyVis.clear();
+}
+
+float Terrain::sampleUnblurredSurfaceHeight(float worldX, float worldZ) const {
+    if (!dimension) {
+        return calculateBiomeHeight(worldX, worldZ, m_biome);
+    }
+    std::vector<BiomeBlend> biomes = dimension->getBiomesAt(worldX, worldZ, noise, 64.0f);
+    float totalHeight = 0.0f;
+    float totalWeight = 0.0f;
+    for (const auto& [b, weight] : biomes) {
+        if (!b) continue;
+        float w = std::max(0.0f, weight);
+        w = (w > 0.0f) ? std::pow(w, 1.1f) : 0.0f;
+        totalHeight += calculateBiomeHeight(worldX, worldZ, b) * w;
+        totalWeight += w;
+    }
+    return (totalWeight > 0.0f) ? (totalHeight / totalWeight) : 0.0f;
+}
+
+void Terrain::generateCaves(int seed) {
+    const size_t count = static_cast<size_t>(m_width) * static_cast<size_t>(m_depth);
+    if (count == 0 || m_heights.size() != count) {
+        clearCaves();
+        return;
+    }
+
+    const uint64_t caveSeed = caveSplitMix64(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x517CC1B727220A95ULL);
+    m_caveFloor.resize(count);
+    m_caveCeil.resize(count);
+    m_caveSkyVis.resize(count);
+
+    bool anyCavity = false;
+    for (int z = 0; z < m_depth; ++z) {
+        const float worldZ = m_originZ + static_cast<float>(z) * m_gridSpacing;
+        for (int x = 0; x < m_width; ++x) {
+            const size_t idx = static_cast<size_t>(z * m_width + x);
+            const float worldX = m_originX + static_cast<float>(x) * m_gridSpacing;
+            const CaveSample s = evaluateCaveField(worldX, worldZ, m_heights[idx], caveSeed);
+            m_caveFloor[idx] = s.floorY;
+            m_caveCeil[idx] = s.ceilY;
+            m_caveSkyVis[idx] = s.skyVis;
+            if (s.hasCavity) anyCavity = true;
+        }
+    }
+
+    if (!anyCavity) {
+        clearCaves();
+        return;
+    }
+
+    m_hasCaves = true;
+    m_caveFloorNormals.assign(count, Vector3(0.0f, 1.0f, 0.0f));
+    m_caveCeilNormals.assign(count, Vector3(0.0f, -1.0f, 0.0f));
+
+    auto sampleAt = [&](int gx, int gz, float& outFloor, float& outCeil) {
+        if (gx >= 0 && gx < m_width && gz >= 0 && gz < m_depth) {
+            const size_t idx = static_cast<size_t>(gz * m_width + gx);
+            outFloor = m_caveFloor[idx];
+            outCeil = m_caveCeil[idx];
+            return;
+        }
+        const float wx = m_originX + static_cast<float>(gx) * m_gridSpacing;
+        const float wz = m_originZ + static_cast<float>(gz) * m_gridSpacing;
+        const float surf = sampleUnblurredSurfaceHeight(wx, wz);
+        const CaveSample s = evaluateCaveField(wx, wz, surf, caveSeed);
+        outFloor = s.floorY;
+        outCeil = s.ceilY;
+    };
+
+    const float twoStep = 2.0f * m_gridSpacing;
+    for (int z = 0; z < m_depth; ++z) {
+        for (int x = 0; x < m_width; ++x) {
+            const size_t idx = static_cast<size_t>(z * m_width + x);
+            float fL, cL, fR, cR, fD, cD, fU, cU;
+            sampleAt(x - 1, z, fL, cL);
+            sampleAt(x + 1, z, fR, cR);
+            sampleAt(x, z - 1, fD, cD);
+            sampleAt(x, z + 1, fU, cU);
+
+            Vector3 fNorm(fL - fR, twoStep, fD - fU);
+            float fLen = fNorm.length();
+            m_caveFloorNormals[idx] = (fLen > 1e-6f) ? (fNorm * (1.0f / fLen)) : Vector3(0.0f, 1.0f, 0.0f);
+
+            Vector3 cNorm(cR - cL, -twoStep, cU - cD);
+            float cLen = cNorm.length();
+            m_caveCeilNormals[idx] = (cLen > 1e-6f) ? (cNorm * (1.0f / cLen)) : Vector3(0.0f, -1.0f, 0.0f);
+        }
+    }
+}
+
+void Terrain::resolveCaveMaterialIndices(int& outRockMat, int& outGroundMat) const {
+    outRockMat = 0;
+    outGroundMat = 0;
+    if (!m_materialSet || m_materialSet->materials.empty()) return;
+
+    int rockIdx = -1;
+    int groundIdx = -1;
+    for (size_t i = 0; i < m_materialSet->materials.size(); ++i) {
+        const auto& mat = m_materialSet->materials[i];
+        if (!mat) continue;
+        const std::string lower = toLowerAscii(mat->name);
+        if (rockIdx < 0 && (lower.find("rock") != std::string::npos || lower.find("stone") != std::string::npos)) {
+            rockIdx = static_cast<int>(i);
+        }
+        if (groundIdx < 0 && (lower.find("ground") != std::string::npos || lower.find("dirt") != std::string::npos)) {
+            groundIdx = static_cast<int>(i);
+        }
+    }
+    if (rockIdx < 0) rockIdx = (groundIdx >= 0) ? groundIdx : 0;
+    if (groundIdx < 0) groundIdx = rockIdx;
+    outRockMat = rockIdx;
+    outGroundMat = groundIdx;
 }
 
 void Terrain::generateStructures(unsigned int seed, Engine& engine) {
@@ -586,6 +920,7 @@ void Terrain::generateStructures(unsigned int seed, Engine& engine) {
 
                 float worldX = m_originX + localX;
                 float worldZ = m_originZ + localZ;
+                if (m_hasCaves && isCaveEntranceAt(worldX, worldZ)) continue;
                 float height = getHeightAt(worldX, worldZ);
 
                 if (height < structDef.minHeight || height > structDef.maxHeight) continue;
@@ -681,8 +1016,9 @@ void Terrain::computeBounds() {
     maxBound = Vector3(-INFINITY, -INFINITY, -INFINITY);
     for (int z = 0; z < m_depth; ++z) {
         for (int x = 0; x < m_width; ++x) {
+            const size_t idx = static_cast<size_t>(z * m_width + x);
             float wx = x * m_gridSpacing;
-            float wy = m_heights[z * m_width + x];
+            float wy = m_heights[idx];
             float wz = z * m_gridSpacing;
 
             minBound.x = std::min(minBound.x, wx);
@@ -692,6 +1028,11 @@ void Terrain::computeBounds() {
             maxBound.x = std::max(maxBound.x, wx);
             maxBound.y = std::max(maxBound.y, wy);
             maxBound.z = std::max(maxBound.z, wz);
+
+            if (m_hasCaves && idx < m_caveFloor.size() && idx < m_caveCeil.size() &&
+                (m_caveCeil[idx] - m_caveFloor[idx]) > kCaveCavityEps) {
+                minBound.y = std::min(minBound.y, m_caveFloor[idx]);
+            }
         }
     }
 }
@@ -734,7 +1075,7 @@ void Terrain::computeNormals() {
 }
 
 void Terrain::buildBuffers() {
-if (m_heights.empty() || m_normals.empty()) return;
+    if (m_heights.empty() || m_normals.empty()) return;
 
     struct Vertex {
         float px, py, pz;
@@ -743,141 +1084,161 @@ if (m_heights.empty() || m_normals.empty()) return;
         float material1;
         float material2;
         float material3;
+        float skyVisibility;
     };
 
+    const size_t cellCount = static_cast<size_t>(m_width - 1) * static_cast<size_t>(m_depth - 1);
+    const size_t vertCount = static_cast<size_t>(m_width) * static_cast<size_t>(m_depth);
+    const bool useCaves = m_hasCaves
+        && m_caveFloor.size() == vertCount
+        && m_caveCeil.size() == vertCount
+        && m_caveFloorNormals.size() == vertCount
+        && m_caveCeilNormals.size() == vertCount
+        && m_caveSkyVis.size() == vertCount;
+
+    int rockMat = 0;
+    int groundMat = 0;
+    if (useCaves) {
+        resolveCaveMaterialIndices(rockMat, groundMat);
+    }
+
     std::vector<Vertex> vertices;
-    vertices.reserve(static_cast<size_t>(m_width - 1) * static_cast<size_t>(m_depth - 1) * 6);
-    
+    vertices.reserve(cellCount * (useCaves ? 10u : 6u));
+
+    const float invW = 1.0f / static_cast<float>(m_width - 1);
+    const float invD = 1.0f / static_cast<float>(m_depth - 1);
+
+    auto makeSurfaceVertex = [&](int gx, int gz) -> Vertex {
+        const size_t idx = static_cast<size_t>(gz * m_width + gx);
+        Vertex v;
+        v.px = m_originX + static_cast<float>(gx) * m_gridSpacing;
+        v.py = m_heights[idx];
+        v.pz = m_originZ + static_cast<float>(gz) * m_gridSpacing;
+        v.nx = m_normals[idx].x;
+        v.ny = m_normals[idx].y;
+        v.nz = m_normals[idx].z;
+        v.tu = static_cast<float>(gx) * invW * TEXTURE_SIZE;
+        v.tv = static_cast<float>(gz) * invD * TEXTURE_SIZE;
+        v.material1 = m_materialWeights[idx].matBL;
+        v.material2 = m_materialWeights[idx].matBR;
+        v.material3 = m_materialWeights[idx].matTL;
+        v.skyVisibility = 1.0f;
+        return v;
+    };
+
+    auto makeCaveVertex = [&](int gx, int gz, bool isCeiling) -> Vertex {
+        const size_t idx = static_cast<size_t>(gz * m_width + gx);
+        const Vector3& n = isCeiling ? m_caveCeilNormals[idx] : m_caveFloorNormals[idx];
+        Vertex v;
+        v.px = m_originX + static_cast<float>(gx) * m_gridSpacing;
+        v.py = isCeiling ? m_caveCeil[idx] : m_caveFloor[idx];
+        v.pz = m_originZ + static_cast<float>(gz) * m_gridSpacing;
+        v.nx = n.x;
+        v.ny = n.y;
+        v.nz = n.z;
+        v.tu = static_cast<float>(gx) * invW * TEXTURE_SIZE;
+        v.tv = static_cast<float>(gz) * invD * TEXTURE_SIZE;
+
+        int m1 = rockMat;
+        int m2 = groundMat;
+        float blend = isCeiling ? 0.0f : (smoothstep(0.80f, 0.96f, n.y) * 0.45f);
+        if (m1 > m2) {
+            std::swap(m1, m2);
+            blend = 1.0f - blend;
+        }
+        v.material1 = static_cast<float>(m1);
+        v.material2 = static_cast<float>(m2);
+        v.material3 = blend;
+        v.skyVisibility = isCeiling ? (m_caveSkyVis[idx] * 0.80f) : m_caveSkyVis[idx];
+        return v;
+    };
+
+    auto emitTriangle = [&](int ax, int az, int bx, int bz, int cx, int cz) {
+        if (!useCaves) {
+            vertices.push_back(makeSurfaceVertex(ax, az));
+            vertices.push_back(makeSurfaceVertex(bx, bz));
+            vertices.push_back(makeSurfaceVertex(cx, cz));
+            return;
+        }
+
+        const size_t ia = static_cast<size_t>(az * m_width + ax);
+        const size_t ib = static_cast<size_t>(bz * m_width + bx);
+        const size_t ic = static_cast<size_t>(cz * m_width + cx);
+
+        const bool cavA = (m_caveCeil[ia] - m_caveFloor[ia]) > kCaveCavityEps;
+        const bool cavB = (m_caveCeil[ib] - m_caveFloor[ib]) > kCaveCavityEps;
+        const bool cavC = (m_caveCeil[ic] - m_caveFloor[ic]) > kCaveCavityEps;
+        const bool anyCav = cavA || cavB || cavC;
+
+        const bool openA = (m_heights[ia] - m_caveCeil[ia]) <= kCaveOpenEps;
+        const bool openB = (m_heights[ib] - m_caveCeil[ib]) <= kCaveOpenEps;
+        const bool openC = (m_heights[ic] - m_caveCeil[ic]) <= kCaveOpenEps;
+        const bool allOpen = openA && openB && openC;
+
+        if (!(anyCav && allOpen)) {
+            vertices.push_back(makeSurfaceVertex(ax, az));
+            vertices.push_back(makeSurfaceVertex(bx, bz));
+            vertices.push_back(makeSurfaceVertex(cx, cz));
+        }
+
+        if (anyCav) {
+            if (!allOpen) {
+                vertices.push_back(makeCaveVertex(ax, az, true));
+                vertices.push_back(makeCaveVertex(cx, cz, true));
+                vertices.push_back(makeCaveVertex(bx, bz, true));
+            }
+            vertices.push_back(makeCaveVertex(ax, az, false));
+            vertices.push_back(makeCaveVertex(bx, bz, false));
+            vertices.push_back(makeCaveVertex(cx, cz, false));
+        }
+    };
+
     for (int z = 0; z < m_depth - 1; ++z) {
         for (int x = 0; x < m_width - 1; ++x) {
-            int i0 = z * m_width + x;
-            int i1 = z * m_width + x + 1;
-            int i2 = (z + 1) * m_width + x;
-            int i3 = (z + 1) * m_width + x + 1;
-
-            float h00 = m_heights[i0];
-            float h10 = m_heights[i1];
-            float h01 = m_heights[i2];
-            float h11 = m_heights[i3];
-
-            Vertex v0;
-            v0.px = m_originX + x * m_gridSpacing;
-            v0.py = h00;
-            v0.pz = m_originZ + z * m_gridSpacing;
-            v0.nx = m_normals[i0].x; v0.ny = m_normals[i0].y; v0.nz = m_normals[i0].z;
-            v0.tu = (float)x / (m_width - 1) * TEXTURE_SIZE;
-            v0.tv = (float)z / (m_depth - 1) * TEXTURE_SIZE;
-
-            Vertex v1;
-            v1.px = m_originX + (x + 1) * m_gridSpacing;
-            v1.py = h10;
-            v1.pz = m_originZ + z * m_gridSpacing;
-            v1.nx = m_normals[i1].x; v1.ny = m_normals[i1].y; v1.nz = m_normals[i1].z;
-            v1.tu = (float)(x + 1) / (m_width - 1) * TEXTURE_SIZE;
-            v1.tv = (float)z / (m_depth - 1) * TEXTURE_SIZE;
-
-            Vertex v2;
-            v2.px = m_originX + x * m_gridSpacing;
-            v2.py = h01;
-            v2.pz = m_originZ + (z + 1) * m_gridSpacing;
-            v2.nx = m_normals[i2].x; v2.ny = m_normals[i2].y; v2.nz = m_normals[i2].z;
-            v2.tu = (float)x / (m_width - 1) * TEXTURE_SIZE;
-            v2.tv = (float)(z + 1) / (m_depth - 1) * TEXTURE_SIZE;
-
-            Vertex v3 = v1;
-            Vertex v5 = v2;
-            Vertex v4;
-            v4.px = m_originX + (x + 1) * m_gridSpacing;
-            v4.py = h11;
-            v4.pz = m_originZ + (z + 1) * m_gridSpacing;
-            v4.nx = m_normals[i3].x; v4.ny = m_normals[i3].y; v4.nz = m_normals[i3].z;
-            v4.tu = (float)(x + 1) / (m_width - 1) * TEXTURE_SIZE;
-            v4.tv = (float)(z + 1) / (m_depth - 1) * TEXTURE_SIZE;
-
-            float mat00_1 = m_materialWeights[i0].matBL;
-            float mat00_2 = m_materialWeights[i0].matBR;
-            float blend00 = m_materialWeights[i0].matTL;
-
-            float mat10_1 = m_materialWeights[i1].matBL;
-            float mat10_2 = m_materialWeights[i1].matBR;
-            float blend10 = m_materialWeights[i1].matTL;
-
-            float mat01_1 = m_materialWeights[i2].matBL;
-            float mat01_2 = m_materialWeights[i2].matBR;
-            float blend01 = m_materialWeights[i2].matTL;
-
-            float mat11_1 = m_materialWeights[i3].matBL;
-            float mat11_2 = m_materialWeights[i3].matBR;
-            float blend11 = m_materialWeights[i3].matTL;
-
-            v0.material1 = mat00_1;
-            v0.material2 = mat00_2;
-            v0.material3 = blend00;
-
-            v1.material1 = mat10_1;
-            v1.material2 = mat10_2;
-            v1.material3 = blend10;
-
-            v2.material1 = mat01_1;
-            v2.material2 = mat01_2;
-            v2.material3 = blend01;
-
-            v3.material1 = mat10_1;
-            v3.material2 = mat10_2;
-            v3.material3 = blend10;
-
-            v4.material1 = mat11_1;
-            v4.material2 = mat11_2;
-            v4.material3 = blend11;
-
-            v5.material1 = mat01_1;
-            v5.material2 = mat01_2;
-            v5.material3 = blend01;
-
-            vertices.push_back(v0);
-            vertices.push_back(v1);
-            vertices.push_back(v2);
-            vertices.push_back(v3);
-            vertices.push_back(v4);
-            vertices.push_back(v5);
+            emitTriangle(x, z, x + 1, z, x, z + 1);
+            emitTriangle(x + 1, z, x + 1, z + 1, x, z + 1);
         }
     }
-    
+
     indexCount = static_cast<unsigned int>(vertices.size());
 
     if (VAO) glDeleteVertexArrays(1, &VAO);
     if (VBO) glDeleteBuffers(1, &VBO);
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
-    
+
     glBindVertexArray(VAO);
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
     glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex), vertices.data(), GL_STATIC_DRAW);
-    
+
     // Position
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)0);
     glEnableVertexAttribArray(0);
-    
+
     // Normal
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(3 * sizeof(float)));
     glEnableVertexAttribArray(1);
-    
+
     // TexCoord
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(6 * sizeof(float)));
     glEnableVertexAttribArray(2);
-    
+
     // material1
     glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(8 * sizeof(float)));
     glEnableVertexAttribArray(3);
-    
+
     // material2
     glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(9 * sizeof(float)));
     glEnableVertexAttribArray(4);
-    
+
     // material3
     glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(10 * sizeof(float)));
     glEnableVertexAttribArray(5);
-    
+
+    // skyVisibility
+    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(11 * sizeof(float)));
+    glEnableVertexAttribArray(6);
+
     glBindVertexArray(0);
 }
 
@@ -930,6 +1291,96 @@ float Terrain::getHeightAt(float worldX, float worldZ) const {
 
 float Terrain::getWorldHeightAt(float worldX, float worldZ) const {
     return getHeightAt(worldX, worldZ);
+}
+
+CaveColumn Terrain::sampleCaveColumn(float worldX, float worldZ) const {
+    CaveColumn col;
+    if (m_heights.empty() || m_width < 2 || m_depth < 2) {
+        return col;
+    }
+
+    float localX = worldX - m_originX;
+    float localZ = worldZ - m_originZ;
+    const float maxX = static_cast<float>(m_width - 1) * m_gridSpacing;
+    const float maxZ = static_cast<float>(m_depth - 1) * m_gridSpacing;
+    if (localX < -0.01f || localX > maxX + 0.01f || localZ < -0.01f || localZ > maxZ + 0.01f) {
+        return col;
+    }
+
+    localX = std::clamp(localX, 0.0f, maxX);
+    localZ = std::clamp(localZ, 0.0f, maxZ);
+
+    const float fx = localX / m_gridSpacing;
+    const float fz = localZ / m_gridSpacing;
+    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, m_width - 1);
+    const int z0 = std::clamp(static_cast<int>(std::floor(fz)), 0, m_depth - 1);
+    const int x1 = std::min(x0 + 1, m_width - 1);
+    const int z1 = std::min(z0 + 1, m_depth - 1);
+    const float tx = fx - static_cast<float>(x0);
+    const float tz = fz - static_cast<float>(z0);
+
+    const size_t i00 = static_cast<size_t>(z0 * m_width + x0);
+    const size_t i10 = static_cast<size_t>(z0 * m_width + x1);
+    const size_t i01 = static_cast<size_t>(z1 * m_width + x0);
+    const size_t i11 = static_cast<size_t>(z1 * m_width + x1);
+
+    auto bilerp = [&](const std::vector<float>& grid) -> float {
+        const float a = grid[i00] + (grid[i10] - grid[i00]) * tx;
+        const float b = grid[i01] + (grid[i11] - grid[i01]) * tx;
+        return a + (b - a) * tz;
+    };
+
+    col.valid = true;
+    col.surfaceY = bilerp(m_heights);
+
+    if (!m_hasCaves || m_caveFloor.size() != m_heights.size() || m_caveCeil.size() != m_heights.size()) {
+        col.hasCave = false;
+        col.isOpen = false;
+        col.caveFloor = col.surfaceY;
+        col.caveCeil = col.surfaceY;
+        return col;
+    }
+
+    const float floorY = bilerp(m_caveFloor);
+    const float ceilY = std::min(bilerp(m_caveCeil), col.surfaceY);
+    col.caveFloor = std::min(floorY, ceilY);
+    col.caveCeil = ceilY;
+    col.hasCave = (col.caveCeil - col.caveFloor) > 0.25f;
+    col.isOpen = col.hasCave && ((col.surfaceY - col.caveCeil) <= 0.20f);
+    return col;
+}
+
+float Terrain::getFloorHeightAt(float worldX, float worldZ, float refY) const {
+    const CaveColumn col = sampleCaveColumn(worldX, worldZ);
+    if (!col.valid) return 0.0f;
+    if (col.hasCave && (col.isOpen || refY < col.caveCeil + 0.25f)) {
+        return col.caveFloor;
+    }
+    return col.surfaceY;
+}
+
+bool Terrain::isCaveEntranceAt(float worldX, float worldZ) const {
+    if (!m_hasCaves || m_caveFloor.size() != m_heights.size() || m_caveCeil.size() != m_heights.size()) {
+        return false;
+    }
+    const float localX = worldX - m_originX;
+    const float localZ = worldZ - m_originZ;
+    const int cx = static_cast<int>(std::round(localX / m_gridSpacing));
+    const int cz = static_cast<int>(std::round(localZ / m_gridSpacing));
+    for (int dz = -2; dz <= 2; ++dz) {
+        const int gz = cz + dz;
+        if (gz < 0 || gz >= m_depth) continue;
+        for (int dx = -2; dx <= 2; ++dx) {
+            const int gx = cx + dx;
+            if (gx < 0 || gx >= m_width) continue;
+            const size_t idx = static_cast<size_t>(gz * m_width + gx);
+            if ((m_caveCeil[idx] - m_caveFloor[idx]) > 0.15f &&
+                (m_heights[idx] - m_caveCeil[idx]) < 0.85f) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void Terrain::debugMaterials() {

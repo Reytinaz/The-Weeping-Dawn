@@ -11,6 +11,7 @@ std::string buildMainVertexShader() {
         layout (location = 3) in float aMaterial1;
         layout (location = 4) in float aMaterial2;
         layout (location = 5) in float aMaterial3;
+        layout (location = 6) in float aSkyVisibility;
 
         out vec3 FragPos;
         out vec3 Normal;
@@ -21,6 +22,7 @@ std::string buildMainVertexShader() {
         out float vMaterial1;
         out float vMaterial2;
         out float vMaterial3;
+        out float vSkyVisibility;
 
         uniform mat4 model;
         uniform mat4 view;
@@ -37,6 +39,7 @@ std::string buildMainVertexShader() {
             vMaterial1 = aMaterial1;
             vMaterial2 = aMaterial2;
             vMaterial3 = aMaterial3;
+            vSkyVisibility = aSkyVisibility;
 
             ViewDepth = -viewPos.z;
             WorldHeight = worldPos.y;
@@ -96,6 +99,7 @@ std::string buildMainFragmentShader(int maxCascades) {
         in float vMaterial1;
         in float vMaterial2;
         in float vMaterial3;
+        in float vSkyVisibility;
 
         uniform sampler2DShadow shadowMaps[)" + std::to_string(cascades) + R"(];
         uniform mat4 lightSpaceMatrices[)" + std::to_string(cascades) + R"(];
@@ -340,13 +344,15 @@ std::string buildMainFragmentShader(int maxCascades) {
             float slopeShadow = mix(1.0 - slopeShadowStrength, 1.0, slopeFactor);
             float mainShadow = mix(1.0, shadowFactor, shadowStrength) * slopeShadow;
 
+            float skyVis = (isTerrain == 1) ? clamp(vSkyVisibility, 0.0, 1.0) : 1.0;
+
             vec3 lighting = vec3(0.0);
             float sunDiff = 0.0;
             for (int i = 0; i < numDirLights; ++i) {
                 float diffFactor = 0.0;
-                vec3 contrib = calcDirectionalLight(i, norm, viewDir, diffFactor);
+                vec3 contrib = calcDirectionalLight(i, norm, viewDir, diffFactor) * skyVis;
                 if (i == 0) {
-                    sunDiff = diffFactor;
+                    sunDiff = diffFactor * skyVis;
                     lighting += contrib * mainShadow;
                 }
                 else {
@@ -368,16 +374,17 @@ std::string buildMainFragmentShader(int maxCascades) {
                 }
             }
 
-            vec3 ambient = ambientStrength * ambientLightColor;
+            float ambientSky = mix(0.12, 1.0, skyVis);
+            vec3 ambient = ambientStrength * ambientLightColor * ambientSky;
             vec3 directLight = (ambient + lighting) * materialColor.rgb;
 
-            float reflectionStrength = reflectivity * sqrt(max(sunDiff, 0.0));
+            float reflectionStrength = reflectivity * sqrt(max(sunDiff, 0.0)) * skyVis;
             vec3 incident = -viewDir;
             vec3 reflection = reflect(incident, norm);
             vec3 skyReflection = texture(skybox, reflection).rgb;
             vec3 finalColor = mix(directLight, skyReflection, reflectionStrength);
 
-            vec3 fogColor = texture(skybox, incident).rgb * skyColor;
+            vec3 fogColor = texture(skybox, incident).rgb * skyColor * mix(0.08, 1.0, skyVis);
             float fogRange = max(fogEnd - fogStart, 1e-4);
             float fogFactor = clamp((dist - fogStart) / fogRange, 0.0, 1.0);
             finalColor = mix(finalColor, fogColor, fogFactor);

@@ -339,6 +339,42 @@ float ChunkManager::getHeightAt(float worldX, float worldZ) const {
     return closestChunk ? closestChunk->getHeightAt(worldX, worldZ) : 0.0f;
 }
 
+CaveColumn ChunkManager::sampleCaveColumn(float worldX, float worldZ) const {
+    CaveColumn empty;
+    if (!thisDim || thisDim->chunks.empty()) return empty;
+
+    float chunkWorldSize = (chunkSize - 1) * gridSpacing;
+    int gridX = static_cast<int>(std::floor(worldX / chunkWorldSize));
+    int gridZ = static_cast<int>(std::floor(worldZ / chunkWorldSize));
+    auto direct = thisDim->chunks.find(makeID(gridX, gridZ));
+    if (direct != thisDim->chunks.end() && direct->second) {
+        return direct->second->sampleCaveColumn(worldX, worldZ);
+    }
+
+    // Check immediate neighboring chunks on boundary coordinates.
+    for (int dz = -1; dz <= 1; ++dz) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dz == 0) continue;
+            auto it = thisDim->chunks.find(makeID(gridX + dx, gridZ + dz));
+            if (it != thisDim->chunks.end() && it->second && it->second->containsPoint(worldX, worldZ)) {
+                return it->second->sampleCaveColumn(worldX, worldZ);
+            }
+        }
+    }
+    return empty;
+}
+
+float ChunkManager::getFloorHeightAt(float worldX, float worldZ, float refY) const {
+    CaveColumn col = sampleCaveColumn(worldX, worldZ);
+    if (!col.valid) {
+        return getHeightAt(worldX, worldZ);
+    }
+    if (col.hasCave && (col.isOpen || refY < col.caveCeil + 0.25f)) {
+        return col.caveFloor;
+    }
+    return col.surfaceY;
+}
+
 void ChunkManager::getWorldBounds(Vector3& worldMin, Vector3& worldMax) const {
     if (!thisDim || thisDim->chunks.empty()) {
         worldMin = Vector3(-100, -100, -100);

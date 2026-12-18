@@ -26,6 +26,8 @@ public:
     std::vector<std::shared_ptr<Terrain>> getVisibleChunks() const;
     std::shared_ptr<Terrain> getChunkAt(float worldX, float worldZ);
     float getHeightAt(float worldX, float worldZ) const;
+    CaveColumn sampleCaveColumn(float worldX, float worldZ) const;
+    float getFloorHeightAt(float worldX, float worldZ, float refY) const;
     void getWorldBounds(Vector3& worldMin, Vector3& worldMax) const;
     void setNoiseParams(float baseFreq, int octaves, float persistence);
     void clear();

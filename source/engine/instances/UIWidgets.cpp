@@ -124,7 +124,7 @@ Toggle::Toggle(const std::string& name, const sf::Font& font, bool initial)
     , checked(initial)
     , label(font, initial ? "ON" : "OFF", 14) {
     interactive = true;
-    label.setFillColor(sf::Color(240, 236, 232));
+    label.setFillColor(sf::Color(242, 238, 248));
 }
 
 void Toggle::setChecked(bool value, bool notify) {
@@ -189,7 +189,7 @@ void Toggle::render(sf::RenderWindow& window) {
     }
     label.setString(checked ? "ON" : "OFF");
     label.setCharacterSize(static_cast<unsigned int>(std::clamp(h * 0.48f, 11.0f, 16.0f)));
-    label.setFillColor(checked ? sf::Color(255, 250, 245) : sf::Color(180, 174, 194));
+    label.setFillColor(checked ? sf::Color(248, 244, 255) : sf::Color(180, 174, 198));
     alignTextInRect(label, textRect, 3, 3, 0.0f, 0.0f);
     window.draw(label);
 }

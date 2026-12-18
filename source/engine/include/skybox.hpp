@@ -17,15 +17,15 @@ struct Keyframe {
     Vector3 color;
 };
 const static Keyframe keyframes[] = {
-    {0.0f,  -0.8f, 0.1f, Vector3(0.5f, 0.5f, 0.8f)},  // полночь (луна)
-    {0.2f,  -0.3f, 0.15f, Vector3(0.7f, 0.65f, 0.8f)},  // предрассветные сумерки
-    {0.25f,   0.25f, 0.3f, Vector3(1.0f, 0.75f, 0.5f)},  // рассвет
-    {0.3f,   0.7f, 0.7f, Vector3(1.0f, 0.9f, 0.75f)},  // утро
-    {0.4f,   1.2f, 0.95f, Vector3(1.0f, 1.0f, 1.0f)},  // полдень
-    {0.7f,   0.7f, 0.85f, Vector3(1.0f, 0.95f, 0.95f)},  // после полудня
-    {0.8f,   0.25f, 0.5f, Vector3(1.0f, 0.7f, 0.5f)},  // закат
-    {0.85f,  -0.3f, 0.2f, Vector3(0.7f, 0.65f, 0.9f)},  // сумерки
-    {1.0f,  -0.8f, 0.1f, Vector3(0.5f, 0.5f, 0.8f)}   // полночь
+    {0.0f,  -0.8f, 0.1f, Vector3(0.5f, 0.5f, 0.8f)},
+    {0.2f,  -0.3f, 0.15f, Vector3(0.7f, 0.65f, 0.8f)},
+    {0.25f,   0.25f, 0.3f, Vector3(1.0f, 0.75f, 0.5f)},
+    {0.3f,   0.7f, 0.7f, Vector3(1.0f, 0.9f, 0.75f)},
+    {0.4f,   1.2f, 0.95f, Vector3(1.0f, 1.0f, 1.0f)},
+    {0.7f,   0.7f, 0.85f, Vector3(1.0f, 0.95f, 0.95f)},
+    {0.8f,   0.25f, 0.5f, Vector3(1.0f, 0.7f, 0.5f)},
+    {0.85f,  -0.3f, 0.2f, Vector3(0.7f, 0.65f, 0.9f)},
+    {1.0f,  -0.8f, 0.1f, Vector3(0.5f, 0.5f, 0.8f)}
 };
 
 class Skybox {
@@ -49,6 +49,7 @@ public:
     float cloudTime = 0.0f;
     float cloudBottom = 800.0f;
     float cloudTop = 2500.0f;
+    int cloudQuality = 2;
 
     unsigned int noise3DTexture = 0;
     void generateNoiseTexture();
