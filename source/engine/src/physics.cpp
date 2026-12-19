@@ -730,20 +730,21 @@ void Physics::resolveTerrainContacts(float dt) {
         float halfZ = std::abs(p.obb.axes[0].z) * p.obb.halfSize.x
                     + std::abs(p.obb.axes[1].z) * p.obb.halfSize.y
                     + std::abs(p.obb.axes[2].z) * p.obb.halfSize.z;
-        const float bodyRadius = std::clamp(std::max(halfX, halfZ), 0.32f, 0.90f);
+        const float bodyRadius = std::clamp(std::max(halfX, halfZ), 0.28f, 0.55f);
         const float prevX = obj->position.x - obj->velocity.x * dt;
+        const float prevY = obj->position.y - obj->velocity.y * dt;
         const float prevZ = obj->position.z - obj->velocity.z * dt;
         float bottomY = obj->position.y - halfY;
         float topY = obj->position.y + halfY;
 
         CaveColumn col = chunkManager->sampleCaveColumn(obj->position.x, obj->position.z);
 
-        // If a body moving inside a cave or entrance stepped into solid ground/cheek, push it back out.
-        if (col.valid && !col.hasCave && (topY < col.surfaceY - 0.30f || bottomY < col.surfaceY - 0.60f)) {
+        // If a body moving inside a cave or entrance stepped into a solid rock cheek, push it back out.
+        if (col.valid && !col.hasCave && (topY < col.surfaceY - 0.35f || bottomY < col.surfaceY - 0.85f)) {
             CaveColumn prevCol = chunkManager->sampleCaveColumn(prevX, prevZ);
             if (prevCol.valid && prevCol.hasCave &&
                 (prevCol.isOpen || obj->position.y < prevCol.caveCeil + 0.25f) &&
-                bottomY < col.surfaceY - 0.55f) {
+                bottomY < col.surfaceY - 0.85f) {
                 obj->position.x = prevX;
                 obj->position.z = prevZ;
                 obj->velocity.x = 0.0f;
@@ -757,9 +758,6 @@ void Physics::resolveTerrainContacts(float dt) {
 
         if (!inCave && col.valid && col.hasCave && bottomY < col.caveCeil + 0.15f &&
             (col.surfaceY - bottomY) > 0.25f) {
-            const float prevX = obj->position.x - obj->velocity.x * dt;
-            const float prevY = obj->position.y - obj->velocity.y * dt;
-            const float prevZ = obj->position.z - obj->velocity.z * dt;
             CaveColumn prevCol = chunkManager->sampleCaveColumn(prevX, prevZ);
             if (prevCol.valid && prevCol.hasCave &&
                 (prevCol.isOpen || (prevY + halfY * 0.35f < prevCol.caveCeil + 0.15f) ||
@@ -794,6 +792,7 @@ void Physics::resolveTerrainContacts(float dt) {
 
         const float refBottomY = obj->position.y - halfY;
         const float refTopY = obj->position.y + halfY;
+        const float solidStepLimit = col.isOpen ? 1.05f : 0.60f;
         float pushX = 0.0f;
         float pushZ = 0.0f;
         int blockedCount = 0;
@@ -804,12 +803,13 @@ void Physics::resolveTerrainContacts(float dt) {
             bool blocked = false;
             if (sc.valid) {
                 if (!sc.hasCave) {
-                    blocked = (sc.surfaceY - refBottomY) > 0.60f;
+                    blocked = (sc.surfaceY - refBottomY) > solidStepLimit;
                 }
                 else if (!sc.isOpen) {
                     const float clearance = sc.caveCeil - sc.caveFloor;
                     blocked = (clearance < minHeadroom) ||
-                              (refTopY > sc.caveCeil + 0.18f && refBottomY < sc.caveCeil);
+                              (refBottomY < sc.caveCeil - 0.15f && refTopY > sc.caveCeil + 0.30f &&
+                               (sc.caveCeil - col.caveFloor) < minHeadroom);
                 }
             }
             if (blocked) {
@@ -824,7 +824,8 @@ void Physics::resolveTerrainContacts(float dt) {
                 float nx = pushX / pLen;
                 float nz = pushZ / pLen;
                 float vnHoriz = obj->velocity.x * nx + obj->velocity.z * nz;
-                float push = std::clamp(std::abs(std::min(vnHoriz, 0.0f)) * dt + 0.04f, 0.04f, 0.28f);
+                float inwardSpeed = std::max(0.0f, -vnHoriz);
+                float push = std::clamp(inwardSpeed * dt + 0.008f, 0.008f, 0.18f);
                 obj->position.x += nx * push;
                 obj->position.z += nz * push;
                 if (vnHoriz < 0.0f) {
@@ -895,19 +896,21 @@ void Physics::resolveTerrainContacts(float dt) {
             applyFloorContact(p, obj, col.caveFloor, bottomY, normal);
         }
 
-        // Cave ceiling collision when under a roof (checking cardinal footprint so arch edges never clip the head).
+        // Cave ceiling collision when under a roof (avoid snapping head down under the open sky at the entrance lip).
         bool hasRoof = !col.isOpen;
         float minCeil = col.caveCeil;
         const float curBottomY = obj->position.y - halfY;
-        const float ceilProbe = bodyRadius * 0.75f;
+        const float ceilProbe = bodyRadius * 0.55f;
         for (int k = 0; k < 4; ++k) {
             CaveColumn sc = chunkManager->sampleCaveColumn(
                 obj->position.x + kRingOffsets[k][0] * ceilProbe,
                 obj->position.z + kRingOffsets[k][1] * ceilProbe);
-            if (sc.valid && sc.hasCave && !sc.isOpen && sc.caveCeil > curBottomY) {
-                if (!hasRoof || sc.caveCeil < minCeil) {
-                    minCeil = sc.caveCeil;
-                    hasRoof = true;
+            if (sc.valid && sc.hasCave && !sc.isOpen && sc.caveCeil > curBottomY + 0.25f) {
+                if (!col.isOpen || sc.caveCeil < col.surfaceY - 0.35f) {
+                    if (!hasRoof || sc.caveCeil < minCeil) {
+                        minCeil = sc.caveCeil;
+                        hasRoof = true;
+                    }
                 }
             }
         }
