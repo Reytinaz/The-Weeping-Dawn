@@ -66,6 +66,9 @@ public:
     void generate(float baseFreq = 0.1f, int octaves = 4, float persistence = 0.5f, bool buildBuffersNow = false);
     void generate(const std::vector<std::vector<float>>& heightmap, bool buildBuffersNow = false);
     void draw() const;
+    void drawSurface() const;
+    void drawCaves() const;
+    bool hasCaveGeometry() const { return caveVertexCount > 0; }
     float getHeightAt(float worldX, float worldZ) const;
     float getWorldHeightAt(float worldX, float worldZ) const;
     float getHeightScale() const { return m_heightScale; }
@@ -172,6 +175,8 @@ private:
 
     unsigned int VAO, VBO;
     unsigned int indexCount;
+    unsigned int surfaceVertexCount;
+    unsigned int caveVertexCount;
 };
 
 #endif

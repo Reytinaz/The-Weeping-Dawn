@@ -82,6 +82,7 @@ private:
     std::shared_ptr<Toggle> vsyncToggle;
     std::shared_ptr<Button> cloudsQualityBtn;
     std::shared_ptr<Button> giQualityBtn;
+    std::shared_ptr<Button> antiAliasingBtn;
     std::shared_ptr<Button> fpsLimitBtn;
     std::shared_ptr<Slider> sensSlider;
     std::shared_ptr<Text> sensValueText;

@@ -117,15 +117,10 @@ public:
         biomeOffsetZ = static_cast<double>(cellShiftZ) + (0.20 + 0.60 * hashToUnitDouble(fz));
     }
 
-    int getBiomeIndexAt(float worldX, float worldZ, const PerlinNoise* noise) const {
-        (void)noise;
-        const size_t count = biomes.size();
-        if (count == 0) return -1;
-        if (count == 1) return 0;
-
+    void sampleWarpedBiomeCoords(double worldX, double worldZ, double& outWx, double& outWz) const {
         const double scale = static_cast<double>(std::clamp(biomeScale, 0.0001f, 0.02f));
-        const double sx = static_cast<double>(worldX) * scale + biomeOffsetX;
-        const double sz = static_cast<double>(worldZ) * scale + biomeOffsetZ;
+        const double sx = worldX * scale + biomeOffsetX;
+        const double sz = worldZ * scale + biomeOffsetZ;
 
         // Multi-octave infinite-period domain warp for organic, non-repeating biome borders.
         const uint64_t warpSeedX1 = biomeSeed ^ 0x243F6A8885A308D3ULL;
@@ -133,12 +128,23 @@ public:
         const uint64_t warpSeedX2 = biomeSeed ^ 0xA4093822299F31D0ULL;
         const uint64_t warpSeedZ2 = biomeSeed ^ 0x082EFA98EC4E6C89ULL;
 
-        const double wx = sx
-            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedX1) * 0.24
-            + hashValueNoise2D(sx * 3.10 + 17.3, sz * 3.10 - 9.7, warpSeedX2) * 0.09;
-        const double wz = sz
-            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedZ1) * 0.24
-            + hashValueNoise2D(sx * 3.10 - 11.4, sz * 3.10 + 23.1, warpSeedZ2) * 0.09;
+        outWx = sx
+            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedX1) * 0.22
+            + hashValueNoise2D(sx * 2.80 + 17.3, sz * 2.80 - 9.7, warpSeedX2) * 0.045;
+        outWz = sz
+            + hashValueNoise2D(sx * 1.45, sz * 1.45, warpSeedZ1) * 0.22
+            + hashValueNoise2D(sx * 2.80 - 11.4, sz * 2.80 + 23.1, warpSeedZ2) * 0.045;
+    }
+
+    int getBiomeIndexAt(float worldX, float worldZ, const PerlinNoise* noise) const {
+        (void)noise;
+        const size_t count = biomes.size();
+        if (count == 0) return -1;
+        if (count == 1) return 0;
+
+        double wx = 0.0;
+        double wz = 0.0;
+        sampleWarpedBiomeCoords(static_cast<double>(worldX), static_cast<double>(worldZ), wx, wz);
 
         const int64_t baseCx = static_cast<int64_t>(std::floor(wx));
         const int64_t baseCz = static_cast<int64_t>(std::floor(wz));
@@ -196,6 +202,7 @@ public:
     std::vector<BiomeBlend> getBiomesAt(float worldX, float worldZ,
         std::shared_ptr<PerlinNoise> noise,
         float blendRadius) const {
+        (void)noise;
         std::vector<BiomeBlend> result;
         const size_t biomeCount = biomes.size();
         if (biomeCount == 0) return result;
@@ -204,62 +211,74 @@ public:
             return result;
         }
 
-        struct KernelSample {
-            float ox;
-            float oz;
-            float weight;
-        };
-        static const std::vector<KernelSample> kernel = []() {
-            std::vector<KernelSample> samplesOut;
-            constexpr int samples = 7;
-            constexpr float step = 2.0f / samples;
-            for (int i = 0; i <= samples; ++i) {
-                float ox = -1.0f + i * step;
-                for (int j = 0; j <= samples; ++j) {
-                    float oz = -1.0f + j * step;
-                    float distSq = ox * ox + oz * oz;
-                    if (distSq >= 1.0f) continue;
-                    float t = std::sqrt(distSq);
-                    float smooth = 1.0f - (t * t * (3.0f - 2.0f * t));
-                    if (smooth > 0.001f) {
-                        samplesOut.push_back({ ox, oz, smooth });
-                    }
-                }
-            }
-            return samplesOut;
-        }();
+        // Continuous C2 Voronoi site distance blending (eliminates discrete kernel stair-steps).
+        double wx = 0.0;
+        double wz = 0.0;
+        sampleWarpedBiomeCoords(static_cast<double>(worldX), static_cast<double>(worldZ), wx, wz);
 
-        float stackWeights[32] = {};
-        std::vector<float> heapWeights;
-        float* weights = stackWeights;
+        const int64_t baseCx = static_cast<int64_t>(std::floor(wx));
+        const int64_t baseCz = static_cast<int64_t>(std::floor(wz));
+        const uint64_t siteSeed = biomeSeed ^ 0x452821E638D01377ULL;
+        const uint64_t pickSeed = biomeSeed ^ 0xBE5466CF34E90C6CULL;
+
+        double siteDists[25];
+        int siteBiomes[25];
+        double minDist = 1e30;
+        int n = 0;
+
+        for (int dz = -2; dz <= 2; ++dz) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const int64_t cx = baseCx + dx;
+                const int64_t cz = baseCz + dz;
+                const uint64_t h = hashCell2D(cx, cz, siteSeed);
+                const uint64_t h2 = splitMix64(h);
+                const double siteX = static_cast<double>(cx) + (0.12 + 0.76 * hashToUnitDouble(h));
+                const double siteZ = static_cast<double>(cz) + (0.12 + 0.76 * hashToUnitDouble(h2));
+                const double ddx = wx - siteX;
+                const double ddz = wz - siteZ;
+                const double d = std::sqrt(ddx * ddx + ddz * ddz);
+                const uint64_t pick = hashCell2D(cx, cz, pickSeed);
+                siteDists[n] = d;
+                siteBiomes[n] = static_cast<int>(pick % static_cast<uint64_t>(biomeCount));
+                if (d < minDist) minDist = d;
+                ++n;
+            }
+        }
+
+        const double scale = static_cast<double>(std::clamp(biomeScale, 0.0001f, 0.02f));
+        const double band = std::clamp(static_cast<double>(std::max(1.0f, blendRadius)) * scale * 3.4, 0.08, 0.72);
+
+        double stackWeights[32] = {};
+        std::vector<double> heapWeights;
+        double* weights = stackWeights;
         if (biomeCount > 32) {
-            heapWeights.assign(biomeCount, 0.0f);
+            heapWeights.assign(biomeCount, 0.0);
             weights = heapWeights.data();
         }
 
-        const float actualRadius = std::max(1.0f, blendRadius);
-        const PerlinNoise* rawNoise = noise.get();
-        float totalWeight = 0.0f;
-
-        for (const auto& s : kernel) {
-            int idx = getBiomeIndexAt(worldX + s.ox * actualRadius, worldZ + s.oz * actualRadius, rawNoise);
-            if (idx >= 0) {
-                weights[idx] += s.weight;
-                totalWeight += s.weight;
+        double totalWeight = 0.0;
+        for (int i = 0; i < n; ++i) {
+            const double diff = siteDists[i] - minDist;
+            if (diff >= band) continue;
+            const double u = 1.0 - diff / band;
+            const double w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+            if (w > 0.0) {
+                weights[siteBiomes[i]] += w;
+                totalWeight += w;
             }
         }
 
-        if (totalWeight <= 0.0f) {
-            int idx = getBiomeIndexAt(worldX, worldZ, rawNoise);
+        if (totalWeight <= 0.0) {
+            const int idx = getBiomeIndexAt(worldX, worldZ, nullptr);
             if (idx >= 0) result.push_back({ biomes[idx], 1.0f });
             return result;
         }
 
-        const float invTotal = 1.0f / totalWeight;
+        const double invTotal = 1.0 / totalWeight;
         result.reserve(biomeCount);
         for (size_t i = 0; i < biomeCount; ++i) {
-            if (weights[i] > 0.0f) {
-                result.push_back({ biomes[i], weights[i] * invTotal });
+            if (weights[i] > 1e-6) {
+                result.push_back({ biomes[i], static_cast<float>(weights[i] * invTotal) });
             }
         }
         return result;

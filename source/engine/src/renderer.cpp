@@ -61,6 +61,8 @@ Renderer::~Renderer() {
     if (sceneFBO) glDeleteFramebuffers(1, &sceneFBO);
     if (sceneColorTex) glDeleteTextures(1, &sceneColorTex);
     if (sceneDepthTex) glDeleteTextures(1, &sceneDepthTex);
+    if (aoGiFBO) glDeleteFramebuffers(1, &aoGiFBO);
+    if (aoGiTex) glDeleteTextures(1, &aoGiTex);
     if (compositeVao) glDeleteVertexArrays(1, &compositeVao);
     if (compositeVbo) glDeleteBuffers(1, &compositeVbo);
     if (localShadowFBO) glDeleteFramebuffers(1, &localShadowFBO);
@@ -138,6 +140,39 @@ void Renderer::initSceneFramebuffer() {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glBindTexture(GL_TEXTURE_2D, 0);
 
+    if (!aoGiFBO) {
+        aoGiWidth = std::max(width / 2, 1);
+        aoGiHeight = std::max(height / 2, 1);
+        glGenFramebuffers(1, &aoGiFBO);
+        glGenTextures(1, &aoGiTex);
+        glBindTexture(GL_TEXTURE_2D, aoGiTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, aoGiWidth, aoGiHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, aoGiFBO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aoGiTex, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            std::cerr << "AO/GI FBO incomplete" << std::endl;
+            glDeleteFramebuffers(1, &aoGiFBO); aoGiFBO = 0;
+            glDeleteTextures(1, &aoGiTex); aoGiTex = 0;
+            aoGiWidth = aoGiHeight = 0;
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    if (!aoGiShaderReady) {
+        aoGiShaderReady = aoGiShader.loadFromSource(
+            RendererShaders::buildCompositeVertexShader(),
+            RendererShaders::buildAoGiFragmentShader()
+        );
+        if (!aoGiShaderReady) {
+            std::cerr << "Failed to load half-res AO/GI shader" << std::endl;
+        }
+    }
+
     if (!compositeShaderReady) {
         compositeShaderReady = compositeShader.loadFromSource(
             RendererShaders::buildCompositeVertexShader(),
@@ -171,6 +206,13 @@ void Renderer::resizeSceneFramebuffer(int w, int h) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, sceneFBOWidth, sceneFBOHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
     glBindTexture(GL_TEXTURE_2D, sceneDepthTex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, sceneFBOWidth, sceneFBOHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+
+    if (aoGiFBO && aoGiTex) {
+        aoGiWidth = std::max(w / 2, 1);
+        aoGiHeight = std::max(h / 2, 1);
+        glBindTexture(GL_TEXTURE_2D, aoGiTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, aoGiWidth, aoGiHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -275,11 +317,12 @@ void Renderer::renderLocalShadows(const std::vector<std::shared_ptr<Object3D>>& 
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDisable(GL_CULL_FACE);
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(1.2f, 2.5f);
+    glFrontFace(GL_CCW);
+    glDisable(GL_POLYGON_OFFSET_FILL);
 
     glViewport(0, 0, kLocalAtlasSize, kLocalAtlasSize);
     glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
 
     localDepthShader.use();
 
@@ -311,6 +354,7 @@ void Renderer::renderLocalShadows(const std::vector<std::shared_ptr<Object3D>>& 
             int tx = (tile % 4) * kLocalAtlasTileSize;
             int ty = (tile / 4) * kLocalAtlasTileSize;
             glViewport(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
+            glScissor(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
             Matrix4 view = Matrix4::lookAt(entry.position, entry.position + kFaceDirs[f], kFaceUps[f]);
             renderGeometryForLight(entry, proj * view);
         }
@@ -331,43 +375,57 @@ void Renderer::renderLocalShadows(const std::vector<std::shared_ptr<Object3D>>& 
         int tx = (tile % 4) * kLocalAtlasTileSize;
         int ty = (tile / 4) * kLocalAtlasTileSize;
         glViewport(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
+        glScissor(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
         renderGeometryForLight(entry, vp);
     }
 
-    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void Renderer::renderCompositePass(float fogStart, float fogEnd) {
-    if (!compositeShaderReady || !sceneColorTex || !sceneDepthTex || !camera) return;
+    if (!compositeShaderReady || !aoGiShaderReady || !sceneColorTex || !sceneDepthTex || !aoGiFBO || !aoGiTex || !camera) return;
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, width, height);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
 
-    compositeShader.use();
+    // Pass 1: Half-resolution SSAO + SSGI (4x fewer pixels than full screen).
+    glBindFramebuffer(GL_FRAMEBUFFER, aoGiFBO);
+    glViewport(0, 0, aoGiWidth, aoGiHeight);
+    aoGiShader.use();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, sceneColorTex);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, sceneDepthTex);
-
-    compositeShader.setUniform("sceneColor", 0);
-    compositeShader.setUniform("sceneDepth", 1);
-    compositeShader.setUniform("nearPlane", std::max(camera->nearPlane, 0.01f));
-    compositeShader.setUniform("farPlane", std::max(camera->farPlane, camera->nearPlane + 1.0f));
-    compositeShader.setUniform("tanHalfFov", std::tan(std::clamp(camera->fov, 0.05f, 3.05f) * 0.5f));
-    compositeShader.setUniform("aspect", std::max(camera->aspectRatio, 0.05f));
-    compositeShader.setUniform("texelSize", 1.0f / static_cast<float>(std::max(width, 1)), 1.0f / static_cast<float>(std::max(height, 1)));
-    compositeShader.setUniform("fogStart", fogStart);
-    compositeShader.setUniform("fogEnd", fogEnd);
-    compositeShader.setUniform("giQuality", giQuality);
-
+    aoGiShader.setUniform("sceneColor", 0);
+    aoGiShader.setUniform("sceneDepth", 1);
+    aoGiShader.setUniform("nearPlane", std::max(camera->nearPlane, 0.01f));
+    aoGiShader.setUniform("farPlane", std::max(camera->farPlane, camera->nearPlane + 1.0f));
+    aoGiShader.setUniform("tanHalfFov", std::tan(std::clamp(camera->fov, 0.05f, 3.05f) * 0.5f));
+    aoGiShader.setUniform("aspect", std::max(camera->aspectRatio, 0.05f));
+    aoGiShader.setUniform("texelSize", 1.0f / static_cast<float>(std::max(aoGiWidth, 1)), 1.0f / static_cast<float>(std::max(aoGiHeight, 1)));
+    aoGiShader.setUniform("fogStart", fogStart);
+    aoGiShader.setUniform("fogEnd", fogEnd);
+    aoGiShader.setUniform("giQuality", giQuality);
     glBindVertexArray(compositeVao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    // Pass 2: Full-resolution edge-aware AA + single-tap upsample of AO/GI.
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width, height);
+    compositeShader.use();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sceneColorTex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, aoGiTex);
+    compositeShader.setUniform("sceneColor", 0);
+    compositeShader.setUniform("aoGiTex", 1);
+    compositeShader.setUniform("texelSize", 1.0f / static_cast<float>(std::max(width, 1)), 1.0f / static_cast<float>(std::max(height, 1)));
+    compositeShader.setUniform("aaLevel", antiAliasingLevel);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
 
@@ -470,6 +528,10 @@ void Renderer::setGIQuality(int quality) {
     giQuality = std::clamp(quality, 0, 3);
 }
 
+void Renderer::setAntiAliasingLevel(int level) {
+    antiAliasingLevel = std::clamp(level, 1, 3);
+}
+
 void Renderer::setShadowsQuality(int quality) {
     shadowsQuality = std::clamp(quality, 0, 3);
     if (shadowMap && shadowsQuality > 0) {
@@ -533,10 +595,71 @@ void Renderer::renderTerrain() {
         shader->setUniform("materialCount", 0);
     }
 
-    glActiveTexture(GL_TEXTURE0 + kDiffuseTextureUnit);
-    unsigned int boundTex = 0;
+    // Extract 6 view-frustum planes (column-major Gribb-Hartmann) to skip chunks outside the view.
+    float planes[6][4]{};
+    const bool hasFrustum = (camera != nullptr);
+    if (hasFrustum) {
+        const Matrix4 vp = camera->getProjectionMatrix() * camera->getViewMatrix();
+        const float* m = vp.data;
+        auto setPlane = [&](int i, float a, float b, float c, float d) {
+            const float len = std::sqrt(a * a + b * b + c * c);
+            if (len > 1e-6f) {
+                planes[i][0] = a / len; planes[i][1] = b / len; planes[i][2] = c / len; planes[i][3] = d / len;
+            }
+        };
+        setPlane(0, m[3] + m[0], m[7] + m[4], m[11] + m[8],  m[15] + m[12]); // left
+        setPlane(1, m[3] - m[0], m[7] - m[4], m[11] - m[8],  m[15] - m[12]); // right
+        setPlane(2, m[3] + m[1], m[7] + m[5], m[11] + m[9],  m[15] + m[13]); // bottom
+        setPlane(3, m[3] - m[1], m[7] - m[5], m[11] - m[9],  m[15] - m[13]); // top
+        setPlane(4, m[3] + m[2], m[7] + m[6], m[11] + m[10], m[15] + m[14]); // near
+        setPlane(5, m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]); // far
+    }
+
+    auto boxInFrustum = [&](const Vector3& bMin, const Vector3& bMax) -> bool {
+        if (!hasFrustum) return true;
+        for (int i = 0; i < 6; ++i) {
+            const float px = (planes[i][0] >= 0.0f) ? bMax.x : bMin.x;
+            const float py = (planes[i][1] >= 0.0f) ? bMax.y : bMin.y;
+            const float pz = (planes[i][2] >= 0.0f) ? bMax.z : bMin.z;
+            if (planes[i][0] * px + planes[i][1] * py + planes[i][2] * pz + planes[i][3] < 0.0f) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    std::vector<std::pair<float, std::shared_ptr<Terrain>>> sortedChunks;
+    sortedChunks.reserve(chunks.size());
+    const Vector3 camPos = camera ? camera->position : Vector3(0.0f, 0.0f, 0.0f);
     for (const auto& chunk : chunks) {
         if (!chunk) continue;
+        Vector3 cMin, cMax;
+        chunk->getWorldBounds(cMin, cMax);
+        if (!boxInFrustum(cMin, cMax)) continue;
+        const Vector3 center = (cMin + cMax) * 0.5f;
+        const float dx = center.x - camPos.x;
+        const float dy = center.y - camPos.y;
+        const float dz = center.z - camPos.z;
+        sortedChunks.emplace_back(dx * dx + dy * dy + dz * dz, chunk);
+    }
+    std::sort(sortedChunks.begin(), sortedChunks.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    // Terrain surface, cave floors, and cave ceilings share consistent CW winding pointing into air.
+    // Enable backface culling during solid terrain passes to avoid rasterizing hidden cave ceilings/floors.
+    const bool cullTerrain = !wireframeEnabled;
+    if (cullTerrain) {
+        glEnable(GL_CULL_FACE);
+        glFrontFace(GL_CW);
+        glCullFace(GL_BACK);
+    }
+
+    glActiveTexture(GL_TEXTURE0 + kDiffuseTextureUnit);
+    unsigned int boundTex = 0;
+
+    // Pass 1: Surface geometry front-to-back so hardware Early-Z rejects occluded far terrain and caves.
+    for (const auto& entry : sortedChunks) {
+        const auto& chunk = entry.second;
         if (chunk->getDiffuseTexture()) {
             unsigned int texId = chunk->getDiffuseTexture()->getId();
             if (texId != boundTex) {
@@ -544,7 +667,26 @@ void Renderer::renderTerrain() {
                 boundTex = texId;
             }
         }
-        chunk->draw();
+        chunk->drawSurface();
+    }
+
+    // Pass 2: Cave geometry front-to-back; occluded underground fragments skip the terrain shader via Early-Z.
+    for (const auto& entry : sortedChunks) {
+        const auto& chunk = entry.second;
+        if (!chunk->hasCaveGeometry()) continue;
+        if (chunk->getDiffuseTexture()) {
+            unsigned int texId = chunk->getDiffuseTexture()->getId();
+            if (texId != boundTex) {
+                glBindTexture(GL_TEXTURE_2D, texId);
+                boundTex = texId;
+            }
+        }
+        chunk->drawCaves();
+    }
+
+    if (cullTerrain) {
+        glFrontFace(GL_CCW);
+        glDisable(GL_CULL_FACE);
     }
 }
 

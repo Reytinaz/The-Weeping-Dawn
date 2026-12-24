@@ -66,16 +66,16 @@ public:
 namespace BiomePresets {
     inline std::shared_ptr<Biome> createPlainsBiome() {
         auto biome = std::make_shared<Biome>("plains");
-        biome->noiseParams = {
-            0.015f,
-            3,
-            0.15f,
-            7.0f,
-            1.2f,
-            -10.0f,
-            5.0f,
-            BiomeNoiseParams::BILLOW
-        };
+        biome->noiseParams.baseFreq = 0.014f;
+        biome->noiseParams.octaves = 3;
+        biome->noiseParams.persistence = 0.30f;
+        biome->noiseParams.amplitude = 7.0f;
+        biome->noiseParams.minHeight = -10.0f;
+        biome->noiseParams.maxHeight = 10.0f;
+        biome->noiseParams.roughness = 0.55f;
+        biome->noiseParams.redistribution = 1.25f;
+        biome->noiseParams.erosion = 0.2f;
+        biome->noiseParams.noiseType = BiomeNoiseParams::BILLOW;
         biome->debugColor = Vector3(0.2f, 0.8f, 0.2f);
 
         auto materialSet = std::make_shared<MaterialSet>("plains_materials");
@@ -109,7 +109,7 @@ namespace BiomePresets {
         rock.maxSlope = 10.0f;
         rock.scale = Vector3(2.5f, 0.8f, 2.5f);
         rock.modelScale = Vector3(1.1f, 3.0f, 1.1f);
-        tree.positionOffset = Vector3(0, -0.75f, 0);
+        rock.positionOffset = Vector3(0, -0.75f, 0);
         rock.probability = 0.2f;
         rock.spacing = 9.0f;
         biome->addStructure(rock);
@@ -119,22 +119,22 @@ namespace BiomePresets {
 
     inline std::shared_ptr<Biome> createMountainsBiome() {
         auto biome = std::make_shared<Biome>("mountains");
-        biome->noiseParams = {
-            0.05f,     // baseFreq
-            5,          // octaves
-            0.2f,      // persistence
-            30.0f,      // amplitude
-            1.0f,       // redistribution
-            0.0f,      // minHeight
-            70.0f,      // maxHeight
-            BiomeNoiseParams::RIDGED
-        };
+        biome->noiseParams.baseFreq = 0.0085f;
+        biome->noiseParams.octaves = 5;
+        biome->noiseParams.persistence = 0.48f;
+        biome->noiseParams.amplitude = 92.0f;
+        biome->noiseParams.minHeight = -4.0f;
+        biome->noiseParams.maxHeight = 115.0f;
+        biome->noiseParams.roughness = 0.85f;
+        biome->noiseParams.redistribution = 1.6f;
+        biome->noiseParams.erosion = 0.35f;
+        biome->noiseParams.noiseType = BiomeNoiseParams::RIDGED;
         biome->debugColor = Vector3(0.5f, 0.5f, 0.5f);
 
         auto materialSet = std::make_shared<MaterialSet>("mountains_materials");
-        materialSet->createMaterial("ground", -40.0f, -5.0f, "assets/images/terrain/ground.jpg", 0.3f, 0.3f, 12.0f);
-        materialSet->createMaterial("rock", -5.0f, 10.0f, "assets/images/terrain/rock.jpg", 0.3f, 0.3f, 14.0f);
-        materialSet->createMaterial("snow", 10.0f, 50.0f, "assets/images/terrain/snow.jpg", 0.3f, 0.3f, 10.0f);
+        materialSet->createMaterial("ground", -60.0f, 14.0f, "assets/images/terrain/ground.jpg", 0.3f, 0.3f, 12.0f);
+        materialSet->createMaterial("rock", 14.0f, 48.0f, "assets/images/terrain/rock.jpg", 0.3f, 0.3f, 14.0f);
+        materialSet->createMaterial("snow", 48.0f, 200.0f, "assets/images/terrain/snow.jpg", 0.3f, 0.3f, 10.0f);
 
         biome->materialSet = materialSet;
 

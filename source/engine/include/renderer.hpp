@@ -20,6 +20,7 @@ private:
     bool skyboxRenderedInPass = false;
     int shadowsQuality = 2;
     int giQuality = 1;
+    int antiAliasingLevel = 2;
     int width = 1280;
     int height = 720;
     unsigned int whiteTexture = 0;
@@ -31,6 +32,12 @@ private:
     unsigned int sceneDepthTex = 0;
     int sceneFBOWidth = 0;
     int sceneFBOHeight = 0;
+    unsigned int aoGiFBO = 0;
+    unsigned int aoGiTex = 0;
+    int aoGiWidth = 0;
+    int aoGiHeight = 0;
+    Shader aoGiShader;
+    bool aoGiShaderReady = false;
     Shader compositeShader;
     bool compositeShaderReady = false;
     unsigned int compositeVao = 0;
@@ -91,6 +98,8 @@ public:
     bool wasSkyboxRendered() const { return skyboxRenderedInPass; }
     void setGIQuality(int quality);
     int getGIQuality() const { return giQuality; }
+    void setAntiAliasingLevel(int level);
+    int getAntiAliasingLevel() const { return antiAliasingLevel; }
     void setShadowsQuality(int quality);
     int getShadowsQuality() const { return shadowsQuality; }
     void setShadowsEnabled(bool enabled) { setShadowsQuality(enabled ? 2 : 0); }

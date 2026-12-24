@@ -13,6 +13,7 @@ struct GameSettings {
     int shadowsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
     int cloudsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
     int giQuality = 1; // 0 = off, 1 = low, 2 = medium, 3 = high
+    int antiAliasingLevel = 2; // 1 - 3
     bool vsync = true;
     int fpsLimit = 60; // 0 = unlimited
     bool showHieararchy = false;

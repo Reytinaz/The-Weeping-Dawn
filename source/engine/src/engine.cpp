@@ -228,19 +228,19 @@ void Engine::initVariables() {
 	std::error_code ec;
 	std::filesystem::current_path(getExecutablePath(), ec);
 
+	usrSettings.resetDefaults();
+	usrSettings.load();
+
 	window = nullptr;
 	contSettings.depthBits = 24;
 	contSettings.sRgbCapable = false;
 	contSettings.stencilBits = 8;
-	contSettings.antiAliasingLevel = 2;
+	contSettings.antiAliasingLevel = static_cast<unsigned int>(std::clamp(usrSettings.antiAliasingLevel, 1, 3));
 	contSettings.majorVersion = 3;
 	contSettings.minorVersion = 3;
 	#ifdef __APPLE__
 		contSettings.attributeFlags = sf::ContextSettings::Core;
 	#endif
-
-	usrSettings.resetDefaults();
-	usrSettings.load();
 
 	const auto desktop = sf::VideoMode::getDesktopMode();
 	renderer = new Renderer(static_cast<int>(desktop.size.x), static_cast<int>(desktop.size.y));
@@ -402,6 +402,7 @@ void Engine::applySettings() {
 	if (renderer) {
 		renderer->setShadowsQuality(usrSettings.shadowsQuality);
 		renderer->setGIQuality(usrSettings.giQuality);
+		renderer->setAntiAliasingLevel(usrSettings.antiAliasingLevel);
 		renderer->setWireframe(debugEnabled && usrSettings.wireframeRendering);
 		if (renderer->camera) {
 			renderer->camera->fov = degToRad(usrSettings.fov);

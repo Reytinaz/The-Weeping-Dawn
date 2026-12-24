@@ -15,6 +15,7 @@ void GameSettings::clamp() {
     shadowsQuality = std::clamp(shadowsQuality, 0, 3);
     cloudsQuality = std::clamp(cloudsQuality, 0, 3);
     giQuality = std::clamp(giQuality, 0, 3);
+    antiAliasingLevel = std::clamp(antiAliasingLevel, 1, 3);
     if (fpsLimit < 0) fpsLimit = 0;
     if (fpsLimit > 360) fpsLimit = 360;
 }
@@ -51,6 +52,7 @@ bool GameSettings::load(const std::string& path) {
         }
         cloudsQuality = j.value("cloudsQuality", cloudsQuality);
         giQuality = j.value("giQuality", giQuality);
+        antiAliasingLevel = j.value("antiAliasingLevel", antiAliasingLevel);
         vsync = j.value("vsync", vsync);
         fpsLimit = j.value("fpsLimit", fpsLimit);
         showHieararchy = j.value("showHieararchy", showHieararchy);
@@ -85,6 +87,7 @@ bool GameSettings::save(const std::string& path) const {
     j["shadowsQuality"] = sanitized.shadowsQuality;
     j["cloudsQuality"] = sanitized.cloudsQuality;
     j["giQuality"] = sanitized.giQuality;
+    j["antiAliasingLevel"] = sanitized.antiAliasingLevel;
     j["vsync"] = sanitized.vsync;
     j["fpsLimit"] = sanitized.fpsLimit;
     j["showHieararchy"] = sanitized.showHieararchy;

@@ -72,17 +72,17 @@ std::string buildMainFragmentShader(int maxCascades) {
     sampleShadowHelper += "        }\n";
     texelSizeHelper += "        }\n";
 
-    std::string sampleMaterialHelper = "        vec4 sampleMaterialTexture(int idx, vec2 uv) {\n";
+    std::string sampleMaterialHelper = "        vec4 sampleMaterialTexture(int idx, vec2 uv, vec2 dx, vec2 dy) {\n";
     for (int i = 0; i < 16; ++i) {
         std::string idxStr = std::to_string(i);
         if (i == 0) {
-            sampleMaterialHelper += "            if (idx == 0) return texture(materialTextures[0], uv);\n";
+            sampleMaterialHelper += "            if (idx == 0) return textureGrad(materialTextures[0], uv, dx, dy);\n";
         }
         else if (i < 15) {
-            sampleMaterialHelper += "            else if (idx == " + idxStr + ") return texture(materialTextures[" + idxStr + "], uv);\n";
+            sampleMaterialHelper += "            else if (idx == " + idxStr + ") return textureGrad(materialTextures[" + idxStr + "], uv, dx, dy);\n";
         }
         else {
-            sampleMaterialHelper += "            return texture(materialTextures[15], uv);\n";
+            sampleMaterialHelper += "            return textureGrad(materialTextures[15], uv, dx, dy);\n";
         }
     }
     sampleMaterialHelper += "        }\n";
@@ -159,7 +159,9 @@ std::string buildMainFragmentShader(int maxCascades) {
         uniform int giQuality;
 
         float noise2D(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
         }
         float smoothNoise(vec2 p) {
             vec2 i = floor(p);
@@ -263,8 +265,8 @@ std::string buildMainFragmentShader(int maxCascades) {
             vec4 atten = texelFetch(lightDataTex, base + 3);
 
             float edgeFade = 1.0 - smoothstep(range * 0.78, range, dist);
-            float denom = max(atten.x + atten.y * dist + atten.z * distSq, 1e-4);
-            float attenuation = edgeFade / denom;
+            float denom = max(atten.x + atten.y * dist + atten.z * distSq, 0.08);
+            float attenuation = min(edgeFade / denom, 6.0);
 
             if (idx >= numDirLights + numPointLights) {
                 vec4 dirCut = texelFetch(lightDataTex, base + 1);
@@ -287,30 +289,56 @@ std::string buildMainFragmentShader(int maxCascades) {
         float sampleAtlasPCF(int tile, vec2 localUV, float currentDepth, float biasNorm) {
             float tx = float(tile - (tile / 4) * 4);
             float ty = float(tile / 4);
+            float invAtlas = 1.0 / 1024.0;
             vec2 tileOrigin = vec2(tx, ty) * 0.25;
-            vec2 innerMin = tileOrigin + vec2(0.0015);
-            vec2 innerMax = tileOrigin + vec2(0.2485);
-            vec2 clampedLocal = clamp(localUV, vec2(0.006), vec2(0.994));
+            vec2 innerMin = tileOrigin + vec2(1.5 * invAtlas);
+            vec2 innerMax = tileOrigin + vec2(0.25 - 1.5 * invAtlas);
+            vec2 clampedLocal = clamp(localUV, vec2(0.008), vec2(0.992));
             vec2 baseUV = tileOrigin + clampedLocal * 0.25;
-            vec2 off = vec2(0.00075);
             float cmp = clamp(currentDepth - biasNorm, 0.0, 1.0);
-            float lit = 0.0;
-            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-off.x, -off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
-            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( off.x, -off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
-            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-off.x,  off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
-            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( off.x,  off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
-            return lit * 0.25;
+
+            // Manual bilinear depth compare eliminates GL_NEAREST stair-step blocks around local lights.
+            vec2 texelPos = baseUV * 1024.0 - vec2(0.5);
+            vec2 f = fract(texelPos);
+            vec2 baseCenter = (floor(texelPos) + vec2(0.5)) * invAtlas;
+            float d00 = texture(localShadowAtlas, clamp(baseCenter, innerMin, innerMax)).r;
+            float d10 = texture(localShadowAtlas, clamp(baseCenter + vec2(invAtlas, 0.0), innerMin, innerMax)).r;
+            float d01 = texture(localShadowAtlas, clamp(baseCenter + vec2(0.0, invAtlas), innerMin, innerMax)).r;
+            float d11 = texture(localShadowAtlas, clamp(baseCenter + vec2(invAtlas, invAtlas), innerMin, innerMax)).r;
+            float s00 = (cmp <= d00) ? 1.0 : 0.0;
+            float s10 = (cmp <= d10) ? 1.0 : 0.0;
+            float s01 = (cmp <= d01) ? 1.0 : 0.0;
+            float s11 = (cmp <= d11) ? 1.0 : 0.0;
+            float bil = mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
+
+            // Blend with a wider 4-tap ring for softer penumbra without leaking across tile edges.
+            float r = 1.65 * invAtlas;
+            float ring = 0.0;
+            ring += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-r, -r), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            ring += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( r, -r), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            ring += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-r,  r), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            ring += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( r,  r), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            return mix(bil, ring * 0.25, 0.45);
         }
 
         float samplePointShadow(int slot, vec3 worldPos, vec3 geomNorm) {
             vec4 pr = (slot == 0) ? pointShadowPosRange[0] : pointShadowPosRange[1];
             float range = max(pr.w, 0.1);
-            vec3 v = worldPos - pr.xyz;
-            float dist = length(v);
-            if (dist <= 0.05 || dist >= range) return 1.0;
+            vec3 rawV = worldPos - pr.xyz;
+            float rawDist = length(rawV);
+            if (rawDist <= 0.12 || rawDist >= range) return 1.0;
 
-            vec3 lightDir = -v / dist;
+            vec3 lightDir = -rawV / rawDist;
             float nDotL = max(dot(geomNorm, lightDir), 0.0);
+            float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+            float texelWorld = (2.0 * rawDist) / 256.0;
+            float normalOff = clamp(texelWorld * (1.05 + 2.0 * sinTheta), 0.05, 0.45);
+            vec3 biasedPos = worldPos + geomNorm * normalOff;
+
+            vec3 v = biasedPos - pr.xyz;
+            float dist = length(v);
+            if (dist <= 0.12 || dist >= range) return 1.0;
+
             vec3 av = abs(v);
             int face = 0;
             float ma = 1.0;
@@ -332,7 +360,7 @@ std::string buildMainFragmentShader(int maxCascades) {
             }
             vec2 localUV = 0.5 * (sc / max(ma, 1e-5) + 1.0);
             float currentDepth = dist / range;
-            float biasNorm = (0.045 + 0.12 * (1.0 - nDotL)) / range;
+            float biasNorm = max(0.0025, (0.04 + 0.12 * sinTheta + texelWorld * 0.65) / range);
             return sampleAtlasPCF(slot * 6 + face, localUV, currentDepth, biasNorm);
         }
 
@@ -344,20 +372,26 @@ std::string buildMainFragmentShader(int maxCascades) {
             else if (slot == 3) { pr = spotShadowPosRange[3]; mat = spotShadowMatrices[3]; }
 
             float range = max(pr.w, 0.1);
-            vec3 v = worldPos - pr.xyz;
-            float dist = length(v);
-            if (dist <= 0.05 || dist >= range) return 1.0;
+            vec3 rawV = worldPos - pr.xyz;
+            float rawDist = length(rawV);
+            if (rawDist <= 0.12 || rawDist >= range) return 1.0;
 
-            vec3 lightDir = -v / dist;
+            vec3 lightDir = -rawV / rawDist;
             float nDotL = max(dot(geomNorm, lightDir), 0.0);
-            vec3 biasedPos = worldPos + geomNorm * (0.04 + 0.08 * (1.0 - nDotL));
+            float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+            float texelWorld = (2.0 * rawDist) / 256.0;
+            float normalOff = clamp(texelWorld * (0.95 + 1.85 * sinTheta), 0.04, 0.40);
+            vec3 biasedPos = worldPos + geomNorm * normalOff;
+
             vec4 clip = mat * vec4(biasedPos, 1.0);
             if (clip.w <= 1e-4) return 1.0;
             vec2 localUV = (clip.xy / clip.w) * 0.5 + 0.5;
             if (localUV.x <= 0.0 || localUV.x >= 1.0 || localUV.y <= 0.0 || localUV.y >= 1.0) return 1.0;
 
+            float dist = length(biasedPos - pr.xyz);
+            if (dist <= 0.12 || dist >= range) return 1.0;
             float currentDepth = dist / range;
-            float biasNorm = (0.04 + 0.10 * (1.0 - nDotL)) / range;
+            float biasNorm = max(0.0025, (0.035 + 0.11 * sinTheta + texelWorld * 0.55) / range);
             return sampleAtlasPCF(12 + slot, localUV, currentDepth, biasNorm);
         }
 
@@ -378,30 +412,118 @@ std::string buildMainFragmentShader(int maxCascades) {
         }
 
 )" + R"(
-        vec4 sampleMaterialTriplanar(int matIdx, vec3 norm, vec2 offset) {
-            float uvScale = max(materialUVScale[matIdx], 1e-4);
-            vec2 baseUV = TexCoord * (chunkSize / uvScale);
-            vec4 colY = sampleMaterialTexture(matIdx, baseUV + offset);
+        vec2 hash22(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.xx + p3.yz) * p3.zy);
+        }
+
+        // Stochastic triangle-lattice tiling: every cell gets a unique hashed rotation,
+        // offset, and slight scale jitter so textures never form a repeating grid.
+        vec4 sampleMaterialStochastic(int matIdx, vec2 worldCoord, vec2 dCoordX, vec2 dCoordY, float tileSize) {
+            float invTile = 1.0 / max(tileSize, 0.5);
+            vec2 p = worldCoord * invTile;
+            vec2 baseDx = dCoordX * invTile;
+            vec2 baseDy = dCoordY * invTile;
+
+            // Skew world UV into a triangular/hex simplex lattice.
+            vec2 skewUV = vec2(p.x - p.y * 0.57735027, p.y * 1.15470054);
+            vec2 baseCell = floor(skewUV);
+            vec2 f = fract(skewUV);
+            float tri = step(f.x + f.y, 1.0);
+
+            vec2 v1 = baseCell + vec2(1.0 - tri, 1.0 - tri);
+            vec2 v2 = baseCell + vec2(tri, 1.0 - tri);
+            vec2 v3 = baseCell + vec2(1.0 - tri, tri);
+
+            vec3 b;
+            b.x = (tri > 0.5) ? (1.0 - f.x - f.y) : (f.x + f.y - 1.0);
+            b.y = (tri > 0.5) ? f.x : (1.0 - f.x);
+            b.z = (tri > 0.5) ? f.y : (1.0 - f.y);
+            // Smoothly trim tiny triangle-corner weights so most pixels only need 2 texture taps with zero seams.
+            b = max(b - vec3(0.12), vec3(0.0));
+            b /= max(b.x + b.y + b.z, 1e-5);
+
+            vec4 c1 = vec4(0.0);
+            vec4 c2 = vec4(0.0);
+            vec4 c3 = vec4(0.0);
+            float l1 = 0.0, l2 = 0.0, l3 = 0.0;
+
+            if (b.x > 0.001) {
+                vec2 h = hash22(v1);
+                float a = h.x * 6.2831853;
+                float ca = cos(a), sa = sin(a);
+                float s = 0.90 + h.y * 0.24;
+                mat2 r = mat2(ca, -sa, sa, ca);
+                c1 = sampleMaterialTexture(matIdx, r * (p * s) + h, r * (baseDx * s), r * (baseDy * s));
+                l1 = dot(c1.rgb, vec3(0.299, 0.587, 0.114));
+            }
+            if (b.y > 0.001) {
+                vec2 h = hash22(v2);
+                float a = h.x * 6.2831853;
+                float ca = cos(a), sa = sin(a);
+                float s = 0.90 + h.y * 0.24;
+                mat2 r = mat2(ca, -sa, sa, ca);
+                c2 = sampleMaterialTexture(matIdx, r * (p * s) + h, r * (baseDx * s), r * (baseDy * s));
+                l2 = dot(c2.rgb, vec3(0.299, 0.587, 0.114));
+            }
+            if (b.z > 0.001) {
+                vec2 h = hash22(v3);
+                float a = h.x * 6.2831853;
+                float ca = cos(a), sa = sin(a);
+                float s = 0.90 + h.y * 0.24;
+                mat2 r = mat2(ca, -sa, sa, ca);
+                c3 = sampleMaterialTexture(matIdx, r * (p * s) + h, r * (baseDx * s), r * (baseDy * s));
+                l3 = dot(c3.rgb, vec3(0.299, 0.587, 0.114));
+            }
+
+            // Contrast-preserving squared weights keep brushstrokes crisp while staying cheap.
+            vec3 w = b * (vec3(0.65) + vec3(l1, l2, l3) * 0.7);
+            w = w * w;
+            w /= max(w.x + w.y + w.z, 1e-5);
+
+            return c1 * w.x + c2 * w.y + c3 * w.z;
+        }
+)" + R"(
+        vec4 sampleMaterialTriplanar(int matIdx, vec3 norm, float camDist, vec3 dPosX, vec3 dPosY) {
+            float uvScale = max(materialUVScale[matIdx], 1.0);
+            // Smaller world-space tile size: more repeats / finer detail up close when crouching.
+            float tileSize = max(uvScale * 0.28, 1.5);
+
             float steepT = 1.0 - smoothstep(0.58, 0.90, abs(norm.y));
-            if (steepT > 0.001) {
-                float worldFreq = (50.0 / 31.0) * (chunkSize / uvScale);
-                vec2 uvX = FragPos.zy * worldFreq + offset;
-                vec2 uvZ = FragPos.xy * worldFreq + offset;
+            vec4 colY = vec4(0.0);
+            if (steepT < 0.98) {
+                colY = sampleMaterialStochastic(matIdx, FragPos.xz, dPosX.xz, dPosY.xz, tileSize);
+            }
+            if (steepT > 0.02) {
                 vec2 wXZ = abs(norm.xz);
                 wXZ = wXZ * wXZ;
                 float wSum = wXZ.x + wXZ.y;
                 vec2 sideW = (wSum > 1e-5) ? (wXZ / wSum) : vec2(0.5, 0.5);
-                vec4 colSide = sampleMaterialTexture(matIdx, uvX) * sideW.x
-                             + sampleMaterialTexture(matIdx, uvZ) * sideW.y;
-                colY = mix(colY, colSide, steepT);
+                vec4 colSide = vec4(0.0);
+                if (sideW.x > 0.03) {
+                    colSide += sampleMaterialStochastic(matIdx, FragPos.zy, dPosX.zy, dPosY.zy, tileSize) * sideW.x;
+                }
+                if (sideW.y > 0.03) {
+                    colSide += sampleMaterialStochastic(matIdx, FragPos.xy, dPosX.xy, dPosY.xy, tileSize) * sideW.y;
+                }
+                colY = (steepT < 0.98) ? mix(colY, colSide, steepT) : colSide;
             }
             if (colY.r + colY.g + colY.b < 0.01) {
                 colY = vec4(materialColors[matIdx], 1.0);
+            }
+            // Gently broaden scale on distant hills so horizon stays calm and varied.
+            float farT = smoothstep(55.0, 160.0, camDist);
+            if (farT > 0.02 && abs(norm.y) > 0.45) {
+                vec4 colFar = sampleMaterialStochastic(matIdx, FragPos.xz * 0.42 + vec2(17.3, 9.1), dPosX.xz * 0.42, dPosY.xz * 0.42, tileSize);
+                colY.rgb = mix(colY.rgb, colFar.rgb, farT * 0.40);
             }
             return colY;
         }
 
         vec4 getMaterialColor(vec3 norm) {
+            vec3 dPosX = dFdx(FragPos);
+            vec3 dPosY = dFdy(FragPos);
             if (isTerrain == 0) {
                 vec2 flippedUV = vec2(TexCoord.x, 1.0 - TexCoord.y);
                 return texture(diffuseTexture, flippedUV);
@@ -414,24 +536,37 @@ std::string buildMainFragmentShader(int maxCascades) {
             int matIdx2 = clamp(int(round(vMaterial2)), 0, max(materialCount - 1, 0));
             float blend = clamp(vMaterial3, 0.0, 1.0);
 
-            float noiseScale = 0.25;
-            float offsetStrength = 0.5;
-
             vec2 worldPos = FragPos.xz;
-            float offsetX = smoothNoise(worldPos * noiseScale) * 2.0 - 1.0;
-            float offsetY = smoothNoise(worldPos * noiseScale + vec2(1.0, 2.0)) * 2.0 - 1.0;
-            vec2 offset = vec2(offsetX, offsetY) * offsetStrength;
+            float camDist = length(viewPos - FragPos);
 
+            // Break up straight biome/material border lines organically inside the transition band.
+            if (blend > 0.001 && blend < 0.999 && matIdx1 != matIdx2) {
+                float edgeN = smoothNoise(worldPos * 0.28 + vec2(4.2, 11.7));
+                float edgeEnv = 1.0 - abs(blend * 2.0 - 1.0);
+                blend = clamp(blend + (edgeN - 0.5) * 0.55 * edgeEnv, 0.0, 1.0);
+            }
+
+            vec4 outCol;
             if (blend <= 0.001 || matIdx1 == matIdx2) {
-                return sampleMaterialTriplanar(matIdx1, norm, offset);
+                outCol = sampleMaterialTriplanar(matIdx1, norm, camDist, dPosX, dPosY);
             }
-            if (blend >= 0.999) {
-                return sampleMaterialTriplanar(matIdx2, norm, offset);
+            else if (blend >= 0.999) {
+                outCol = sampleMaterialTriplanar(matIdx2, norm, camDist, dPosX, dPosY);
+            }
+            else {
+                vec4 col1 = sampleMaterialTriplanar(matIdx1, norm, camDist, dPosX, dPosY);
+                vec4 col2 = sampleMaterialTriplanar(matIdx2, norm, camDist, dPosX, dPosY);
+                outCol = mix(col1, col2, blend);
             }
 
-            vec4 col1 = sampleMaterialTriplanar(matIdx1, norm, offset);
-            vec4 col2 = sampleMaterialTriplanar(matIdx2, norm, offset);
-            return mix(col1, col2, blend);
+            // Lightweight 2-octave procedural world-space color and value variation (never repeats).
+            float macroA = smoothNoise(worldPos * 0.014 + vec2(3.7, 9.2));
+            float macroB = smoothNoise(worldPos * 0.048 + vec2(19.4, 7.1));
+            float macroVal = mix(0.84, 1.14, macroA * 0.62 + macroB * 0.38);
+            vec3 macroTint = mix(vec3(0.94, 1.00, 1.04), vec3(1.05, 1.01, 0.92), macroA);
+            outCol.rgb *= macroVal * macroTint;
+
+            return outCol;
         }
 )" + R"(
         void main() {
@@ -531,14 +666,19 @@ std::string buildMainFragmentShader(int maxCascades) {
 
             float reflectionStrength = reflectivity * sqrt(max(sunDiff, 0.0)) * skyVis;
             vec3 incident = -viewDir;
-            vec3 reflection = reflect(incident, norm);
-            vec3 skyReflection = texture(skybox, reflection).rgb;
-            vec3 finalColor = mix(directLight, skyReflection, reflectionStrength);
+            vec3 finalColor = directLight;
+            if (reflectionStrength > 0.001) {
+                vec3 reflection = reflect(incident, norm);
+                vec3 skyReflection = texture(skybox, reflection).rgb;
+                finalColor = mix(directLight, skyReflection, reflectionStrength);
+            }
 
-            vec3 fogColor = texture(skybox, incident).rgb * skyColor * mix(0.08, 1.0, skyVis);
             float fogRange = max(fogEnd - fogStart, 1e-4);
             float fogFactor = clamp((dist - fogStart) / fogRange, 0.0, 1.0);
-            finalColor = mix(finalColor, fogColor, fogFactor);
+            if (fogFactor > 0.002) {
+                vec3 fogColor = texture(skybox, incident).rgb * skyColor * mix(0.08, 1.0, skyVis);
+                finalColor = mix(finalColor, fogColor, fogFactor);
+            }
 
             float safeGamma = max(gamma, 0.2);
             finalColor = max(finalColor, vec3(0.0));
@@ -620,19 +760,8 @@ std::string buildLocalDepthFragmentShader() {
     )";
 }
 
-std::string buildCompositeVertexShader() {
-    return R"(#version 330 core
-        layout (location = 0) in vec2 aPos;
-        out vec2 vUV;
-        void main() {
-            vUV = aPos * 0.5 + 0.5;
-            gl_Position = vec4(aPos, 0.0, 1.0);
-        }
-    )";
-}
-
-std::string buildCompositeFragmentShader() {
-    return R"(#version 330 core
+std::string buildAoGiFragmentShader() {
+    return std::string(R"(#version 330 core
         in vec2 vUV;
         out vec4 FragColor;
 
@@ -661,53 +790,51 @@ std::string buildCompositeFragmentShader() {
         }
 
         void main() {
-            vec4 baseSample = texture(sceneColor, vUV);
             float rawDepth = texture(sceneDepth, vUV).r;
-            vec3 P = reconstructViewPos(vUV, rawDepth);
-            vec3 dPdx = dFdx(P);
-            vec3 dPdy = dFdy(P);
-
             if (rawDepth >= 0.999999) {
-                FragColor = baseSample;
+                FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                 return;
             }
 
+            vec3 P = reconstructViewPos(vUV, rawDepth);
             float viewDist = -P.z;
-
-            // Fade AO and SSGI smoothly away well before the far fog horizon.
-            float fogFade = 1.0 - smoothstep(max(fogStart * 0.55, 16.0), max(fogEnd * 0.88, 32.0), viewDist);
+            float fogFade = 1.0 - smoothstep(max(fogStart * 0.50, 14.0), max(fogEnd * 0.80, 28.0), viewDist);
             if (fogFade <= 0.005) {
-                FragColor = baseSample;
+                FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                 return;
             }
 
-            vec3 N = cross(dPdx, dPdy);
+            // Reconstruct normal from adjacent depth texels (safe at half-res).
+            float dR = texture(sceneDepth, vUV + vec2(texelSize.x, 0.0)).r;
+            float dU = texture(sceneDepth, vUV + vec2(0.0, texelSize.y)).r;
+            vec3 Px = reconstructViewPos(vUV + vec2(texelSize.x, 0.0), dR);
+            vec3 Py = reconstructViewPos(vUV + vec2(0.0, texelSize.y), dU);
+            vec3 N = cross(Px - P, Py - P);
             float nLen = length(N);
             if (nLen <= 1e-6) {
-                FragColor = baseSample;
+                FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                 return;
             }
             N /= nLen;
             if (dot(N, -P) < 0.0) N = -N;
 
             float rot = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
-            mat2 R = mat2(cos(rot), -sin(rot), sin(rot), cos(rot));
+            float cRot = cos(rot), sRot = sin(rot);
+            mat2 R = mat2(cRot, -sRot, sRot, cRot);
 
-            // Always-on lightweight Ambient Occlusion (8 rotated spiral taps).
             float aoWorldRadius = 1.15;
             float projScale = 0.5 / max(tanHalfFov * max(viewDist, 0.35), 0.1);
             vec2 aoRadiusUV = clamp(vec2(aoWorldRadius * projScale / max(aspect, 0.2), aoWorldRadius * projScale),
-                                    texelSize * 2.0, vec2(0.055));
+                                    texelSize * 2.0, vec2(0.045));
 
-            const vec2 aoOffsets[8] = vec2[8](
-                vec2( 0.26,  0.00), vec2(-0.18,  0.32),
-                vec2(-0.46, -0.10), vec2( 0.14, -0.56),
-                vec2( 0.62,  0.24), vec2(-0.34,  0.66),
-                vec2(-0.78, -0.34), vec2( 0.42, -0.78)
+            const vec2 aoOffsets[6] = vec2[6](
+                vec2( 0.28,  0.00), vec2(-0.20,  0.35),
+                vec2(-0.48, -0.16), vec2( 0.18, -0.56),
+                vec2( 0.68,  0.28), vec2(-0.42,  0.72)
             );
 
             float occ = 0.0;
-            for (int i = 0; i < 8; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 vec2 suv = vUV + (R * aoOffsets[i]) * aoRadiusUV;
                 if (suv.x <= 0.001 || suv.x >= 0.999 || suv.y <= 0.001 || suv.y >= 0.999) continue;
                 float sd = texture(sceneDepth, suv).r;
@@ -720,21 +847,20 @@ std::string buildCompositeFragmentShader() {
                 float rangeW = 1.0 - smoothstep(aoWorldRadius * 0.55, aoWorldRadius * 2.2, dLen);
                 occ += max(nDot - 0.12, 0.0) * rangeW;
             }
-            float ao = clamp(1.0 - (occ / 8.0) * 1.15 * fogFade, 0.62, 1.0);
-            vec3 color = baseSample.rgb * ao;
+            float ao = clamp(1.0 - (occ / 6.0) * 1.15 * fogFade, 0.64, 1.0);
 
-            // Configurable lightweight Global Illumination (screen-space bounce gather).
-            if (giQuality > 0) {
-                int giTaps = (giQuality == 1) ? 6 : ((giQuality == 2) ? 10 : 16);
+            vec3 giOut = vec3(0.0);
+            if (giQuality > 0 && viewDist > 0.7) {
+                int giTaps = (giQuality == 1) ? 4 : ((giQuality == 2) ? 6 : 10);
                 float giStrength = (giQuality == 1) ? 0.16 : ((giQuality == 2) ? 0.26 : 0.36);
-                float giWorldRadius = 3.2;
+                float giWorldRadius = 3.0;
                 vec2 giRadiusUV = clamp(vec2(giWorldRadius * projScale / max(aspect, 0.2), giWorldRadius * projScale),
-                                        texelSize * 4.0, vec2(0.11));
+                                        texelSize * 4.0, vec2(0.085));
 
                 vec3 giAccum = vec3(0.0);
                 float giWeightSum = 0.0;
-                float angleStep = 2.3999632; // golden angle
-                for (int i = 0; i < 16; ++i) {
+                float angleStep = 2.3999632;
+                for (int i = 0; i < 10; ++i) {
                     if (i >= giTaps) break;
                     float frac = (float(i) + 0.5) / float(giTaps);
                     float ang = rot + float(i) * angleStep;
@@ -756,11 +882,94 @@ std::string buildCompositeFragmentShader() {
                 }
                 if (giWeightSum > 0.01) {
                     vec3 indirect = giAccum / max(giWeightSum, 1.0);
-                    vec3 albedoHint = mix(vec3(0.5), clamp(baseSample.rgb, vec3(0.0), vec3(1.0)), 0.5);
-                    color += indirect * (albedoHint + vec3(0.35)) * (giStrength * fogFade);
+                    vec3 baseCol = texture(sceneColor, vUV).rgb;
+                    vec3 albedoHint = mix(vec3(0.5), clamp(baseCol, vec3(0.0), vec3(1.0)), 0.5);
+                    giOut = indirect * (albedoHint + vec3(0.35)) * (giStrength * fogFade);
                 }
             }
 
+            FragColor = vec4(max(giOut, vec3(0.0)), ao);
+        }
+    )");
+}
+
+std::string buildCompositeVertexShader() {
+    return R"(#version 330 core
+        layout (location = 0) in vec2 aPos;
+        out vec2 vUV;
+        void main() {
+            vUV = aPos * 0.5 + 0.5;
+            gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+    )";
+}
+
+std::string buildCompositeFragmentShader() {
+    return R"(#version 330 core
+        in vec2 vUV;
+        out vec4 FragColor;
+
+        uniform sampler2D sceneColor;
+        uniform sampler2D aoGiTex;
+        uniform vec2 texelSize;
+        uniform int aaLevel;
+
+        float luma(vec3 c) {
+            float l = max(dot(c, vec3(0.299, 0.587, 0.114)), 0.0);
+            return l / (1.0 + l);
+        }
+
+        vec3 applyEdgeAA(vec2 uv, vec3 baseCol) {
+            int lvl = clamp(aaLevel, 1, 3);
+            vec3 cNW = texture(sceneColor, uv + texelSize * vec2(-1.0, -1.0)).rgb;
+            vec3 cNE = texture(sceneColor, uv + texelSize * vec2( 1.0, -1.0)).rgb;
+            vec3 cSW = texture(sceneColor, uv + texelSize * vec2(-1.0,  1.0)).rgb;
+            vec3 cSE = texture(sceneColor, uv + texelSize * vec2( 1.0,  1.0)).rgb;
+
+            float lM = luma(baseCol);
+            float lNW = luma(cNW);
+            float lNE = luma(cNE);
+            float lSW = luma(cSW);
+            float lSE = luma(cSE);
+
+            float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+            float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+            float edgeThreshold = (lvl == 1) ? 0.12 : ((lvl == 2) ? 0.07 : 0.045);
+            if ((lMax - lMin) < max(edgeThreshold, lMax * edgeThreshold)) {
+                return baseCol;
+            }
+
+            vec2 dir = vec2(
+                -((lNW + lNE) - (lSW + lSE)),
+                ((lNW + lSW) - (lNE + lSE))
+            );
+            float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+            float spanMax = (lvl == 1) ? 3.0 : ((lvl == 2) ? 5.0 : 8.0);
+            dir = clamp(dir * rcpDirMin, vec2(-spanMax), vec2(spanMax)) * texelSize;
+
+            vec3 rgbA = 0.5 * (
+                texture(sceneColor, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+                texture(sceneColor, uv + dir * (2.0 / 3.0 - 0.5)).rgb
+            );
+            if (lvl == 1) {
+                return mix(baseCol, rgbA, 0.55);
+            }
+            vec3 rgbB = rgbA * 0.5 + 0.25 * (
+                texture(sceneColor, uv + dir * -0.5).rgb +
+                texture(sceneColor, uv + dir *  0.5).rgb
+            );
+            float lB = luma(rgbB);
+            vec3 aaCol = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+            float blendAmt = (lvl == 2) ? 0.78 : 1.00;
+            return mix(baseCol, aaCol, blendAmt);
+        }
+
+        void main() {
+            vec4 baseSample = texture(sceneColor, vUV);
+            vec3 baseAA = applyEdgeAA(vUV, baseSample.rgb);
+            vec4 aoGi = texture(aoGiTex, vUV);
+            vec3 color = baseAA * aoGi.a + aoGi.rgb;
             FragColor = vec4(max(color, vec3(0.0)), baseSample.a);
         }
     )";

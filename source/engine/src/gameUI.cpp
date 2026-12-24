@@ -419,52 +419,59 @@ void GameUI::buildSettingsMenu() {
     auto gfxCard = makePanel(panel, "GraphicsCard", { 0.04f, 0.18f }, { 0.44f, 0.68f }, 11, Theme::CardBg, Theme::BorderSubtle, 1.0f);
     makeLabel(gfxCard, "Heading", font, "GRAPHICS", 13, { 0.06f, 0.04f }, { 0.88f, 0.04f }, 12, Theme::AccentText);
 
-    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.092f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
+    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.088f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
                  viewDistSlider, viewDistValueText, [this](float v) {
         engine.usrSettings.view_distance = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Fov", "Field of View", 0.208f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
+    addSliderRow(gfxCard, "Fov", "Field of View", 0.194f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
                  fovSlider, fovValueText, [this](float v) {
         engine.usrSettings.fov = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Gamma", "Gamma", 0.324f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
+    addSliderRow(gfxCard, "Gamma", "Gamma", 0.300f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
                  gammaSlider, gammaValueText, [this](float v) {
         engine.usrSettings.gamma = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "ShadowsQualityLbl", font, "Shadows Quality", 15, { 0.06f, 0.452f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
-    shadowsQualityBtn = makeButton(gfxCard, "ShadowsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.454f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "ShadowsQualityLbl", font, "Shadows Quality", 15, { 0.06f, 0.420f }, { 0.56f, 0.062f }, 13, Theme::TextPrimary);
+    shadowsQualityBtn = makeButton(gfxCard, "ShadowsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.421f }, { 0.32f, 0.058f }, 14, ButtonVariant::Secondary);
     shadowsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         engine.usrSettings.shadowsQuality = (engine.usrSettings.shadowsQuality + 1) % 4;
         applyAndFormatSettings();
     };
 
-    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 15, { 0.06f, 0.542f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
-    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.544f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 15, { 0.06f, 0.498f }, { 0.56f, 0.062f }, 13, Theme::TextPrimary);
+    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.499f }, { 0.32f, 0.058f }, 14, ButtonVariant::Secondary);
     cloudsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         engine.usrSettings.cloudsQuality = (engine.usrSettings.cloudsQuality + 1) % 4;
         applyAndFormatSettings();
     };
 
-    makeLabel(gfxCard, "GIQualityLbl", font, "Global Illumination", 15, { 0.06f, 0.632f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
-    giQualityBtn = makeButton(gfxCard, "GIQualityBtn", font, "LOW", 14, { 0.62f, 0.634f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "GIQualityLbl", font, "Global Illumination", 15, { 0.06f, 0.576f }, { 0.56f, 0.062f }, 13, Theme::TextPrimary);
+    giQualityBtn = makeButton(gfxCard, "GIQualityBtn", font, "LOW", 14, { 0.62f, 0.577f }, { 0.32f, 0.058f }, 14, ButtonVariant::Secondary);
     giQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         engine.usrSettings.giQuality = (engine.usrSettings.giQuality + 1) % 4;
         applyAndFormatSettings();
     };
 
-    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.728f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
+    makeLabel(gfxCard, "AntiAliasingLbl", font, "Anti-Aliasing Level", 15, { 0.06f, 0.654f }, { 0.56f, 0.062f }, 13, Theme::TextPrimary);
+    antiAliasingBtn = makeButton(gfxCard, "AntiAliasingBtn", font, "LEVEL 2", 14, { 0.62f, 0.655f }, { 0.32f, 0.058f }, 14, ButtonVariant::Secondary);
+    antiAliasingBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
+        engine.usrSettings.antiAliasingLevel = (engine.usrSettings.antiAliasingLevel % 3) + 1;
+        applyAndFormatSettings();
+    };
+
+    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.734f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
         engine.usrSettings.vsync = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 15, { 0.06f, 0.822f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
-    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.824f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 15, { 0.06f, 0.818f }, { 0.56f, 0.062f }, 13, Theme::TextPrimary);
+    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.819f }, { 0.32f, 0.058f }, 14, ButtonVariant::Secondary);
     fpsLimitBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         static constexpr int kPresets[] = { 30, 60, 120, 144, 0 };
         int nextIdx = 0;
@@ -878,6 +885,9 @@ void GameUI::applyAndFormatSettings() {
     }
     if (giQualityBtn) {
         giQualityBtn->text->setString(formatQualityLevel(s.giQuality));
+    }
+    if (antiAliasingBtn) {
+        antiAliasingBtn->text->setString("LEVEL " + std::to_string(std::clamp(s.antiAliasingLevel, 1, 3)));
     }
     if (fpsLimitBtn) {
         fpsLimitBtn->text->setString(formatFpsLimit(s.fpsLimit, s.vsync));
