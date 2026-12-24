@@ -42,6 +42,16 @@ struct CaveColumn {
     float caveCeil = 0.0f;
 };
 
+struct CaveCapsule {
+    Vector3 a;
+    Vector3 b;
+    float ra = 4.0f;
+    float rb = 4.0f;
+    Vector3 minB;
+    Vector3 maxB;
+    bool isPit = false;
+};
+
 class PerlinNoise {
 public:
     PerlinNoise(unsigned int seed = 123456);
@@ -76,6 +86,8 @@ public:
     CaveColumn sampleCaveColumn(float worldX, float worldZ) const;
     float getFloorHeightAt(float worldX, float worldZ, float refY) const;
     bool isCaveEntranceAt(float worldX, float worldZ) const;
+    bool sampleTerrainSdf(float worldX, float worldY, float worldZ, float& outSdf, Vector3* outNormalIntoAir = nullptr) const;
+    bool hasNearbyCaveAt(float worldX, float worldZ, float pad = 1.5f) const;
 
     void setMaterialSet(std::shared_ptr<MaterialSet> materialSet);
     void smoothHeights(int iterations);
@@ -149,6 +161,7 @@ private:
 
     std::vector<float> m_heights;  
     std::vector<Vector3> m_normals;
+    std::vector<float> m_surfPadded;
     std::shared_ptr<Texture> diffuseTexture;
     std::string texturePath;
     std::shared_ptr<Biome> m_biome;
@@ -159,15 +172,15 @@ private:
     std::vector<MaterialWeight> m_materialWeights;
 
     bool m_hasCaves = false;
-    std::vector<float> m_caveFloor;
-    std::vector<float> m_caveCeil;
-    std::vector<Vector3> m_caveFloorNormals;
-    std::vector<Vector3> m_caveCeilNormals;
-    std::vector<float> m_caveSkyVis;
+    std::vector<CaveCapsule> m_caveCapsules;
+    std::vector<uint8_t> m_surfOpenCorner;
     std::vector<float> m_caveEntranceBlend;
+    float m_caveMinY = 0.0f;
+    float m_caveMaxY = 0.0f;
 
     void clearCaves();
     float sampleUnblurredSurfaceHeight(float worldX, float worldZ) const;
+    float sampleSurfPaddedAt(float worldX, float worldZ) const;
     void resolveCaveMaterialIndices(int& outRockMat, int& outGroundMat) const;
 
     Vector3 minBound;

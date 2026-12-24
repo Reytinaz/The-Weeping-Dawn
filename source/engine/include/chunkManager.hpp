@@ -28,6 +28,8 @@ public:
     float getHeightAt(float worldX, float worldZ) const;
     CaveColumn sampleCaveColumn(float worldX, float worldZ) const;
     float getFloorHeightAt(float worldX, float worldZ, float refY) const;
+    bool hasNearbyCaveAt(float worldX, float worldZ, float pad = 1.5f) const;
+    bool sampleTerrainSdf(const Vector3& worldPos, float& outSdf, Vector3& outNormalIntoAir) const;
     void getWorldBounds(Vector3& worldMin, Vector3& worldMax) const;
     void setNoiseParams(float baseFreq, int octaves, float persistence);
     void clear();
@@ -79,6 +81,7 @@ private:
     int octaves = 4;
     float persistence = 0.5f;
 
+    std::shared_ptr<Terrain> findChunkContaining(float worldX, float worldZ) const;
     void ensureWorkersStartedLocked();
     void workerLoop();
     void processTask(const ChunkTask& task);

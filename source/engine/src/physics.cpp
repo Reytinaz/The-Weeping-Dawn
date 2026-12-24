@@ -730,44 +730,13 @@ void Physics::resolveTerrainContacts(float dt) {
         float halfZ = std::abs(p.obb.axes[0].z) * p.obb.halfSize.x
                     + std::abs(p.obb.axes[1].z) * p.obb.halfSize.y
                     + std::abs(p.obb.axes[2].z) * p.obb.halfSize.z;
-        const float bodyRadius = std::clamp(std::max(halfX, halfZ), 0.28f, 0.55f);
-        const float prevX = obj->position.x - obj->velocity.x * dt;
-        const float prevY = obj->position.y - obj->velocity.y * dt;
-        const float prevZ = obj->position.z - obj->velocity.z * dt;
+        const float rX = std::clamp(halfX, 0.22f, 0.55f);
+        const float rZ = std::clamp(halfZ, 0.22f, 0.55f);
+        const float bodyRadius = std::max(rX, rZ);
         float bottomY = obj->position.y - halfY;
-        float topY = obj->position.y + halfY;
 
-        CaveColumn col = chunkManager->sampleCaveColumn(obj->position.x, obj->position.z);
-
-        // If a body moving inside a cave or entrance stepped into a solid rock cheek, push it back out.
-        if (col.valid && !col.hasCave && (topY < col.surfaceY - 0.35f || bottomY < col.surfaceY - 0.85f)) {
-            CaveColumn prevCol = chunkManager->sampleCaveColumn(prevX, prevZ);
-            if (prevCol.valid && prevCol.hasCave &&
-                (prevCol.isOpen || obj->position.y < prevCol.caveCeil + 0.25f) &&
-                bottomY < col.surfaceY - 0.85f) {
-                obj->position.x = prevX;
-                obj->position.z = prevZ;
-                obj->velocity.x = 0.0f;
-                obj->velocity.z = 0.0f;
-                col = prevCol;
-            }
-        }
-
-        bool inCave = col.valid && col.hasCave &&
-            (col.isOpen || (obj->position.y + halfY * 0.35f < col.caveCeil + 0.15f));
-
-        if (!inCave && col.valid && col.hasCave && bottomY < col.caveCeil + 0.15f &&
-            (col.surfaceY - bottomY) > 0.25f) {
-            CaveColumn prevCol = chunkManager->sampleCaveColumn(prevX, prevZ);
-            if (prevCol.valid && prevCol.hasCave &&
-                (prevCol.isOpen || (prevY + halfY * 0.35f < prevCol.caveCeil + 0.15f) ||
-                 (prevY - halfY) < prevCol.caveCeil - 0.05f)) {
-                inCave = true;
-            }
-        }
-
-        if (!inCave) {
-            float terrainY = col.valid ? col.surfaceY : chunkManager->getHeightAt(obj->position.x, obj->position.z);
+        if (!chunkManager->hasNearbyCaveAt(obj->position.x, obj->position.z, bodyRadius + 2.0f)) {
+            float terrainY = chunkManager->getHeightAt(obj->position.x, obj->position.z);
             if (bottomY >= terrainY) continue;
 
             float hL = chunkManager->getHeightAt(obj->position.x - kSampleEps, obj->position.z);
@@ -781,164 +750,98 @@ void Physics::resolveTerrainContacts(float dt) {
             continue;
         }
 
-        // Prevent walking sideways into tapering cave walls, solid entrance cheeks, or overhanging arch lips.
-        const float bodyHeight = halfY * 2.0f;
-        const float minHeadroom = bodyHeight + 0.05f;
+        // Prevent fast-moving bodies from tunneling across thin cave ceilings or tunnel walls.
+        const Vector3 prevPos = obj->position - obj->velocity * dt;
+        const Vector3 moveDelta = obj->position - prevPos;
+        if (moveDelta.lengthSquared() > 0.10f) {
+            float curSdf = 0.0f;
+            Vector3 curNorm(0.0f, 1.0f, 0.0f);
+            if (chunkManager->sampleTerrainSdf(obj->position, curSdf, curNorm) && curSdf > 0.35f) {
+                float prevSdf = 0.0f;
+                Vector3 prevNorm(0.0f, 1.0f, 0.0f);
+                if (chunkManager->sampleTerrainSdf(prevPos, prevSdf, prevNorm) && prevSdf < 0.10f) {
+                    float lo = 0.0f;
+                    float hi = 1.0f;
+                    for (int bi = 0; bi < 6; ++bi) {
+                        const float mid = 0.5f * (lo + hi);
+                        float midSdf = 0.0f;
+                        Vector3 midNorm(0.0f, 1.0f, 0.0f);
+                        if (chunkManager->sampleTerrainSdf(prevPos + moveDelta * mid, midSdf, midNorm) && midSdf <= 0.0f) {
+                            lo = mid;
+                        }
+                        else {
+                            hi = mid;
+                        }
+                    }
+                    obj->position = prevPos + moveDelta * lo;
+                }
+            }
+        }
+
+        // Resolve true 3D contacts against pits, tunnel floors, curved walls, and ceilings via the terrain SDF.
         constexpr float kDiag = 0.70710678f;
-        static constexpr float kRingOffsets[8][2] = {
-            { 1.0f, 0.0f }, { -1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f },
-            { kDiag, kDiag }, { -kDiag, kDiag }, { kDiag, -kDiag }, { -kDiag, -kDiag }
+        const Vector3 probes[14] = {
+            Vector3(0.0f, -halfY, 0.0f),
+            Vector3(0.0f,  halfY, 0.0f),
+            Vector3( rX, -halfY * 0.55f,  0.0f),
+            Vector3(-rX, -halfY * 0.55f,  0.0f),
+            Vector3(0.0f, -halfY * 0.55f,  rZ),
+            Vector3(0.0f, -halfY * 0.55f, -rZ),
+            Vector3( kDiag * rX, 0.0f,  kDiag * rZ),
+            Vector3(-kDiag * rX, 0.0f,  kDiag * rZ),
+            Vector3( kDiag * rX, 0.0f, -kDiag * rZ),
+            Vector3(-kDiag * rX, 0.0f, -kDiag * rZ),
+            Vector3( 0.92f * rX, halfY * 0.65f,  0.0f),
+            Vector3(-0.92f * rX, halfY * 0.65f,  0.0f),
+            Vector3(0.0f, halfY * 0.65f,  0.92f * rZ),
+            Vector3(0.0f, halfY * 0.65f, -0.92f * rZ)
         };
 
-        const float refBottomY = obj->position.y - halfY;
-        const float refTopY = obj->position.y + halfY;
-        const float solidStepLimit = col.isOpen ? 1.05f : 0.60f;
-        float pushX = 0.0f;
-        float pushZ = 0.0f;
-        int blockedCount = 0;
-        for (int k = 0; k < 8; ++k) {
-            const float sx = obj->position.x + kRingOffsets[k][0] * bodyRadius;
-            const float sz = obj->position.z + kRingOffsets[k][1] * bodyRadius;
-            CaveColumn sc = chunkManager->sampleCaveColumn(sx, sz);
-            bool blocked = false;
-            if (sc.valid) {
-                if (!sc.hasCave) {
-                    blocked = (sc.surfaceY - refBottomY) > solidStepLimit;
-                }
-                else if (!sc.isOpen) {
-                    const float clearance = sc.caveCeil - sc.caveFloor;
-                    blocked = (clearance < minHeadroom) ||
-                              (refBottomY < sc.caveCeil - 0.15f && refTopY > sc.caveCeil + 0.30f &&
-                               (sc.caveCeil - col.caveFloor) < minHeadroom);
+        bool anyFloorHit = false;
+        for (int iter = 0; iter < 4; ++iter) {
+            float bestSdf = 0.0f;
+            Vector3 bestNormal(0.0f, 1.0f, 0.0f);
+            for (int k = 0; k < 14; ++k) {
+                float sdf = 0.0f;
+                Vector3 normal(0.0f, 1.0f, 0.0f);
+                if (chunkManager->sampleTerrainSdf(obj->position + probes[k], sdf, normal) && sdf > bestSdf) {
+                    bestSdf = sdf;
+                    bestNormal = normal;
                 }
             }
-            if (blocked) {
-                pushX -= kRingOffsets[k][0];
-                pushZ -= kRingOffsets[k][1];
-                ++blockedCount;
-            }
-        }
-        if (blockedCount > 0) {
-            float pLen = std::sqrt(pushX * pushX + pushZ * pushZ);
-            if (pLen > 1e-4f) {
-                float nx = pushX / pLen;
-                float nz = pushZ / pLen;
-                float vnHoriz = obj->velocity.x * nx + obj->velocity.z * nz;
-                float inwardSpeed = std::max(0.0f, -vnHoriz);
-                float push = std::clamp(inwardSpeed * dt + 0.008f, 0.008f, 0.18f);
-                obj->position.x += nx * push;
-                obj->position.z += nz * push;
-                if (vnHoriz < 0.0f) {
-                    obj->velocity.x -= nx * vnHoriz;
-                    obj->velocity.z -= nz * vnHoriz;
-                }
-                CaveColumn updated = chunkManager->sampleCaveColumn(obj->position.x, obj->position.z);
-                if (updated.valid && updated.hasCave) col = updated;
-            }
+            if (bestSdf <= 1e-4f) break;
+
+            obj->position += bestNormal * bestSdf;
             p.inContact = true;
+            if (bestNormal.y >= 0.6f) {
+                anyFloorHit = true;
+            }
+
+            float vn = obj->velocity.dot(bestNormal);
+            if (vn < 0.0f) {
+                float e = (vn < kRestitutionVelocityThreshold) ? std::clamp(obj->restitution, 0.0f, 1.0f) : 0.0f;
+                float jn = -(1.0f + e) * vn;
+                obj->velocity += bestNormal * jn;
+
+                Vector3 vt = obj->velocity - bestNormal * obj->velocity.dot(bestNormal);
+                float vtLen = vt.length();
+                if (vtLen > 1e-5f) {
+                    const bool skipCliffFriction = obj->ignoreWallFriction && bestNormal.y < 0.7f;
+                    float mu = skipCliffFriction
+                        ? 0.0f
+                        : std::sqrt(std::max(0.0f, obj->friction) * kTerrainFriction);
+                    float maxDrop = mu * jn;
+                    float newSpeed = std::max(0.0f, vtLen - maxDrop);
+                    Vector3 vNorm = bestNormal * obj->velocity.dot(bestNormal);
+                    obj->velocity = vNorm + vt * (newSpeed / vtLen);
+                }
+            }
         }
 
-        if (!col.isOpen && (col.caveCeil - col.caveFloor) < minHeadroom) {
-            constexpr float kWallEps = 0.6f;
-            auto clearanceAt = [&](float sx, float sz) -> float {
-                CaveColumn sc = chunkManager->sampleCaveColumn(sx, sz);
-                if (!sc.valid || !sc.hasCave) return -1.0f;
-                return sc.isOpen ? 100.0f : (sc.caveCeil - sc.caveFloor);
-            };
-            float gx = clearanceAt(obj->position.x + kWallEps, obj->position.z)
-                     - clearanceAt(obj->position.x - kWallEps, obj->position.z);
-            float gz = clearanceAt(obj->position.x, obj->position.z + kWallEps)
-                     - clearanceAt(obj->position.x, obj->position.z - kWallEps);
-            float gLen = std::sqrt(gx * gx + gz * gz);
-            if (gLen > 1e-5f) {
-                float nx = gx / gLen;
-                float nz = gz / gLen;
-                float deficit = minHeadroom - (col.caveCeil - col.caveFloor);
-                float push = std::clamp(deficit * 0.65f, 0.03f, 0.45f);
-                obj->position.x += nx * push;
-                obj->position.z += nz * push;
-                float vnHoriz = obj->velocity.x * nx + obj->velocity.z * nz;
-                if (vnHoriz < 0.0f) {
-                    obj->velocity.x -= nx * vnHoriz;
-                    obj->velocity.z -= nz * vnHoriz;
-                }
-                CaveColumn updated = chunkManager->sampleCaveColumn(obj->position.x, obj->position.z);
-                if (updated.valid && updated.hasCave) col = updated;
-            }
-            if (!col.isOpen && (col.caveCeil - col.caveFloor) < bodyHeight - 0.05f) {
-                CaveColumn prevCol = chunkManager->sampleCaveColumn(prevX, prevZ);
-                if (prevCol.valid && prevCol.hasCave &&
-                    (prevCol.isOpen || (prevCol.caveCeil - prevCol.caveFloor) >= bodyHeight - 0.05f)) {
-                    obj->position.x = prevX;
-                    obj->position.z = prevZ;
-                    obj->velocity.x = 0.0f;
-                    obj->velocity.z = 0.0f;
-                    col = prevCol;
-                }
-            }
-            p.inContact = true;
-        }
-
-        // Cave floor collision.
-        bottomY = obj->position.y - halfY;
-        if (bottomY < col.caveFloor) {
-            auto floorAt = [&](float sx, float sz) -> float {
-                CaveColumn sc = chunkManager->sampleCaveColumn(sx, sz);
-                if (sc.valid && sc.hasCave) return sc.caveFloor;
-                return col.caveFloor;
-            };
-            float fL = floorAt(obj->position.x - kSampleEps, obj->position.z);
-            float fR = floorAt(obj->position.x + kSampleEps, obj->position.z);
-            float fD = floorAt(obj->position.x, obj->position.z - kSampleEps);
-            float fU = floorAt(obj->position.x, obj->position.z + kSampleEps);
-            Vector3 normal = Vector3(fL - fR, 2.0f * kSampleEps, fD - fU).normalized();
-            if (normal.lengthSquared() < 1e-6f) normal = Vector3(0.0f, 1.0f, 0.0f);
-            applyFloorContact(p, obj, col.caveFloor, bottomY, normal);
-        }
-
-        // Cave ceiling collision when under a roof (avoid snapping head down under the open sky at the entrance lip).
-        bool hasRoof = !col.isOpen;
-        float minCeil = col.caveCeil;
-        const float curBottomY = obj->position.y - halfY;
-        const float ceilProbe = bodyRadius * 0.55f;
-        for (int k = 0; k < 4; ++k) {
-            CaveColumn sc = chunkManager->sampleCaveColumn(
-                obj->position.x + kRingOffsets[k][0] * ceilProbe,
-                obj->position.z + kRingOffsets[k][1] * ceilProbe);
-            if (sc.valid && sc.hasCave && !sc.isOpen && sc.caveCeil > curBottomY + 0.25f) {
-                if (!col.isOpen || sc.caveCeil < col.surfaceY - 0.35f) {
-                    if (!hasRoof || sc.caveCeil < minCeil) {
-                        minCeil = sc.caveCeil;
-                        hasRoof = true;
-                    }
-                }
-            }
-        }
-        if (hasRoof) {
-            topY = obj->position.y + halfY;
-            if (topY > minCeil) {
-                float ceilPen = topY - minCeil;
-                obj->position.y = std::max(obj->position.y - ceilPen, col.caveFloor + halfY);
-                auto ceilAt = [&](float sx, float sz) -> float {
-                    CaveColumn sc = chunkManager->sampleCaveColumn(sx, sz);
-                    if (sc.valid && sc.hasCave) return sc.caveCeil;
-                    return minCeil;
-                };
-                float cL = ceilAt(obj->position.x - kSampleEps, obj->position.z);
-                float cR = ceilAt(obj->position.x + kSampleEps, obj->position.z);
-                float cD = ceilAt(obj->position.x, obj->position.z - kSampleEps);
-                float cU = ceilAt(obj->position.x, obj->position.z + kSampleEps);
-                Vector3 ceilNorm = Vector3(cR - cL, -2.0f * kSampleEps, cU - cD).normalized();
-                if (ceilNorm.lengthSquared() < 1e-6f) ceilNorm = Vector3(0.0f, -1.0f, 0.0f);
-                float vn = obj->velocity.dot(ceilNorm);
-                if (vn < 0.0f) {
-                    obj->velocity -= ceilNorm * vn;
-                }
-                if (obj->velocity.y > 0.0f) {
-                    obj->velocity.y = 0.0f;
-                }
-                p.inContact = true;
-            }
+        if (anyFloorHit && !obj->lockRotation) {
+            float spinDamp = std::exp(-8.0f * dt);
+            obj->angularVelocity.x *= spinDamp;
+            obj->angularVelocity.z *= spinDamp;
         }
     }
 }

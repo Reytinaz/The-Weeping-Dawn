@@ -26,30 +26,14 @@ static float smoothstep(float edge0, float edge1, float x) {
 }
 
 namespace {
-constexpr float kCaveCavityEps = 0.002f;
-constexpr float kCaveOpenEps = 0.06f;
 constexpr float kCaveBedrockY = -96.0f;
-constexpr float kMinRoofCover = 3.2f;
+constexpr float kMinRoofCover = 4.2f;
 constexpr float kPi = 3.14159265358979323846f;
-constexpr double kChamberCell = 115.0;
-constexpr double kEntranceCell = 155.0;
+constexpr double kCaveSystemCell = 104.0;
+constexpr float kCaveSmoothK = 1.25f;
+constexpr float kCaveChunkPad = 6.5f;
 
 constexpr int kSurfBlurRadius = 5;
-constexpr int kEntranceBlurRadius = 4;
-constexpr int kCaveBlurPasses = 1;
-
-float quinticSmoothstep(float edge0, float edge1, float x) {
-    const float denom = edge1 - edge0;
-    if (std::abs(denom) <= 1e-6f) return (x >= edge1) ? 1.0f : 0.0f;
-    const float t = std::clamp((x - edge0) / denom, 0.0f, 1.0f);
-    return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
-}
-
-// True circular/cylindrical cross-section: sqrt(1 - r^2) keeps steep curved walls without flat dumpling pinch.
-float cylinderProfile(float normDist) {
-    const float r = std::clamp(normDist, 0.0f, 1.0f);
-    return std::sqrt(std::max(0.0f, 1.0f - r * r));
-}
 
 bool isMountainBiomePtr(const Biome* biome) {
     if (!biome) return false;
@@ -177,15 +161,6 @@ int64_t floorDiv2(int64_t v) {
     return (v >= 0) ? (v / 2) : -((-v + 1) / 2);
 }
 
-float smoothMaxZero(float a, float b, float k) {
-    if (a <= 0.0f) return std::max(b, 0.0f);
-    if (b <= 0.0f) return a;
-    if (k <= 1e-6f) return std::max(a, b);
-    const float kk = std::min(k, std::min(a, b) * 2.0f);
-    const float h = std::max(kk - std::abs(a - b), 0.0f) / std::max(kk, 1e-6f);
-    return std::max(a, b) + h * h * kk * 0.25f;
-}
-
 float smoothMin(float a, float b, float k) {
     if (k <= 1e-6f) return std::min(a, b);
     const float h = std::max(k - std::abs(a - b), 0.0f) / k;
@@ -210,747 +185,569 @@ float caveHashFloat(uint64_t h) {
     return static_cast<float>((h >> 40) & 0xFFFFFFULL) * (1.0f / 16777216.0f);
 }
 
-float caveValueNoise2D(double x, double z, uint64_t seed) {
-    const double fx = std::floor(x);
-    const double fz = std::floor(z);
-    const int64_t ix = static_cast<int64_t>(fx);
-    const int64_t iz = static_cast<int64_t>(fz);
-    const float tx = static_cast<float>(x - fx);
-    const float tz = static_cast<float>(z - fz);
-    const float u = tx * tx * (3.0f - 2.0f * tx);
-    const float v = tz * tz * (3.0f - 2.0f * tz);
-
-    const float n00 = caveHashFloat(caveHash2D(ix, iz, seed));
-    const float n10 = caveHashFloat(caveHash2D(ix + 1, iz, seed));
-    const float n01 = caveHashFloat(caveHash2D(ix, iz + 1, seed));
-    const float n11 = caveHashFloat(caveHash2D(ix + 1, iz + 1, seed));
-
-    const float nx0 = n00 + (n10 - n00) * u;
-    const float nx1 = n01 + (n11 - n01) * u;
-    return (nx0 + (nx1 - nx0) * v) * 2.0f - 1.0f;
+uint64_t makeCaveSeedBase(int seed) {
+    return caveSplitMix64(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x517CC1B727220A95ULL);
 }
 
-float caveFbm2D(double x, double z, int octaves, uint64_t seed) {
-    float sum = 0.0f;
-    float amp = 1.0f;
-    float norm = 0.0f;
-    double freq = 1.0;
-    for (int i = 0; i < octaves; ++i) {
-        sum += caveValueNoise2D(x * freq, z * freq, seed + static_cast<uint64_t>(i) * 0x9E3779B97F4A7C15ULL) * amp;
-        norm += amp;
-        amp *= 0.5f;
-        freq *= 2.03;
-    }
-    return (norm > 0.0f) ? (sum / norm) : 0.0f;
-}
-
-struct CaveSeeds {
-    uint64_t warpX = 0;
-    uint64_t warpZ = 0;
-    uint64_t t1 = 0;
-    uint64_t t2 = 0;
-    uint64_t t3 = 0;
-    uint64_t g1 = 0;
-    uint64_t g2 = 0;
-    uint64_t g3 = 0;
-    uint64_t width = 0;
-    uint64_t region = 0;
-    uint64_t depth = 0;
-    uint64_t chamberGrid = 0;
-    uint64_t chamberWarp = 0;
-    uint64_t entranceGrid = 0;
-    uint64_t entranceWobble = 0;
-    uint64_t detailFloor = 0;
-    uint64_t detailCeil = 0;
-    uint64_t outcropGate = 0;
-    uint64_t outcropDetail = 0;
-};
-
-CaveSeeds makeCaveSeeds(int seed) {
-    const uint64_t base = caveSplitMix64(static_cast<uint64_t>(static_cast<uint32_t>(seed)) ^ 0x517CC1B727220A95ULL);
-    CaveSeeds s;
-    s.warpX = caveSplitMix64(base ^ 0x243F6A8885A308D3ULL);
-    s.warpZ = caveSplitMix64(base ^ 0x13198A2E03707344ULL);
-    s.t1 = caveSplitMix64(base ^ 0xA4093822299F31D0ULL);
-    s.t2 = caveSplitMix64(base ^ 0x082EFA98EC4E6C89ULL);
-    s.t3 = caveSplitMix64(base ^ 0x452821E638D01377ULL);
-    s.g1 = caveSplitMix64(base ^ 0xBE5466CF34E90C6CULL);
-    s.g2 = caveSplitMix64(base ^ 0xC0AC29B7C97C50DDULL);
-    s.g3 = caveSplitMix64(base ^ 0x3F84D5B5B5470917ULL);
-    s.width = caveSplitMix64(base ^ 0x9216D5D98979FB1BULL);
-    s.region = caveSplitMix64(base ^ 0xD1310BA698DFB5ACULL);
-    s.depth = caveSplitMix64(base ^ 0x2FFD72DBD01ADFB7ULL);
-    s.chamberGrid = caveSplitMix64(base ^ 0xB8E1AFED6A267E96ULL);
-    s.chamberWarp = caveSplitMix64(base ^ 0xBA7C9045F12C7F99ULL);
-    s.entranceGrid = caveSplitMix64(base ^ 0x24A19947B3916CF7ULL);
-    s.entranceWobble = caveSplitMix64(base ^ 0x0801F2E2858EFC16ULL);
-    s.detailFloor = caveSplitMix64(base ^ 0x636920D871574E69ULL);
-    s.detailCeil = caveSplitMix64(base ^ 0xA458FEA3F4933D7EULL);
-    s.outcropGate = caveSplitMix64(base ^ 0x7137449123EF65CDULL);
-    s.outcropDetail = caveSplitMix64(base ^ 0xB5C0FBCFEC4D3B2FULL);
-    return s;
-}
-
-// Returns cylindrical tunnel vertical half-height in METERS using gradient-normalized distance
-// so tunnels stay truly round everywhere instead of pinching or flattening into wide pancakes.
-float sampleTunnelHalfHeight(double wx, double wz, const CaveSeeds& s) {
-    const double warpX = static_cast<double>(caveFbm2D(wx * 0.0085, wz * 0.0085, 2, s.warpX)) * 18.0;
-    const double warpZ = static_cast<double>(caveFbm2D(wx * 0.0085, wz * 0.0085, 2, s.warpZ)) * 18.0;
-    const double px = wx + warpX;
-    const double pz = wz + warpZ;
-
-    // Gentle organic radius modulation along the winding tube while keeping a clean cylindrical shape.
-    const float ribGate = smoothstep(0.50f, 0.85f, caveFbm2D(wx * 0.014 - 9.0, wz * 0.014 + 15.0, 2, s.outcropGate));
-    const float ribRidge = 1.0f - std::abs(caveValueNoise2D(wx * 0.048, wz * 0.048, s.outcropDetail));
-    const float ribPinch = 1.0f - ribGate * ribRidge * ribRidge * 0.14f;
-
-    const float widthMod = (0.90f + 0.22f * (0.5f + 0.5f * caveFbm2D(wx * 0.0075 + 13.0, wz * 0.0075 - 7.0, 2, s.width))) * ribPinch;
-    const float regionMod = 0.86f + 0.28f * smoothstep(-0.35f, 0.35f, caveFbm2D(wx * 0.0028, wz * 0.0028, 2, s.region));
-
-    auto evalCylBranch = [&](double bx, double bz, double freq, uint64_t seed, float baseR, float gate, float capEnd) -> float {
-        if (gate <= 0.001f) return 0.0f;
-        const float cap = cylinderProfile(1.0f - smoothstep(0.0f, capEnd, gate));
-        const float effR = baseR * (0.45f + 0.55f * gate) * cap;
-        if (effR <= 0.15f) return 0.0f;
-
-        const float n0 = caveFbm2D(bx * freq, bz * freq, 2, seed);
-        // Fast reject far from the tunnel centerline before taking finite-difference gradients.
-        if (std::abs(n0) > effR * static_cast<float>(freq) * 4.2f + 0.015f) return 0.0f;
-
-        constexpr double eps = 0.75;
-        const float nx = caveFbm2D((bx + eps) * freq, bz * freq, 2, seed);
-        const float nz = caveFbm2D(bx * freq, (bz + eps) * freq, 2, seed);
-        const float gx = (nx - n0) * static_cast<float>(1.0 / eps);
-        const float gz = (nz - n0) * static_cast<float>(1.0 / eps);
-        // Floor gradient magnitude prevents saddle points from ballooning into flattened pancake caverns.
-        const float gradLen = std::max(std::sqrt(gx * gx + gz * gz), static_cast<float>(freq * 0.48));
-        const float distMeters = std::abs(n0) / gradLen;
-        if (distMeters >= effR) return 0.0f;
-        return std::sqrt(std::max(0.0f, effR * effR - distMeters * distMeters));
-    };
-
-    // Primary winding cylindrical spine.
-    const float gate1 = smoothstep(-0.14f, 0.28f, caveFbm2D(wx * 0.0052 + 41.0, wz * 0.0052 - 17.0, 2, s.g1));
-    const float r1 = evalCylBranch(px, pz, 0.0088, s.t1, 5.4f * widthMod * regionMod, gate1, 0.26f);
-
-    // Secondary intersecting cylindrical branch rotated 58 degrees.
-    const float gate2 = smoothstep(0.02f, 0.38f, caveFbm2D(wx * 0.0072 - 23.0, wz * 0.0072 + 53.0, 2, s.g2));
-    float r2 = 0.0f;
-    if (gate2 > 0.001f) {
-        const double rx = px * 0.5299 - pz * 0.8480;
-        const double rz = px * 0.8480 + pz * 0.5299;
-        r2 = evalCylBranch(rx + 37.5 / 0.0108, rz - 19.2 / 0.0108, 0.0108, s.t2, 4.6f * widthMod * regionMod, gate2, 0.26f);
-    }
-
-    // Tertiary narrower cylindrical side offshoots rotated -34 degrees.
-    const float gate3 = smoothstep(0.14f, 0.46f, caveFbm2D(wx * 0.0095 + 11.0, wz * 0.0095 + 67.0, 2, s.g3));
-    float r3 = 0.0f;
-    if (gate3 > 0.001f) {
-        const double qx = px * 0.8290 + pz * 0.5592;
-        const double qz = -px * 0.5592 + pz * 0.8290;
-        r3 = evalCylBranch(qx - 15.0 / 0.0148, qz + 29.0 / 0.0148, 0.0148, s.t3, 3.9f * widthMod, gate3, 0.28f);
-    }
-
-    return smoothMaxZero(smoothMaxZero(r1, r2, 0.75f), r3, 0.65f);
-}
-
-float sampleTunnelStrength(double wx, double wz, const CaveSeeds& s) {
-    return std::clamp(sampleTunnelHalfHeight(wx, wz, s) * (1.0f / 5.2f), 0.0f, 1.0f);
-}
-
-struct CaveChamber {
-    float cx = 0.0f;
-    float cz = 0.0f;
-    float radiusX = 16.0f;
-    float radiusZ = 16.0f;
-    float cosYaw = 1.0f;
-    float sinYaw = 0.0f;
-    float floorDrop = 5.0f;
-    float ceilRise = 9.0f;
-    float targetCenterY = -22.0f;
-    float pullMargin = 20.0f;
-    float maxRadius = 36.0f;
-    float warpPhase = 0.0f;
-};
-
-struct CaveEntrance {
-    float mouthX = 0.0f;
-    float mouthZ = 0.0f;
-    float anchorX = 0.0f;
-    float anchorZ = 0.0f;
-    float dirX = 1.0f;
-    float dirZ = 0.0f;
-    float length = 36.0f;
-    float halfWidth = 5.2f;
-    float pitRadius = 8.4f;
-    float pitDepth = 18.0f;
-    float pitFloorY = -18.0f;
-    float curvePhase = 0.0f;
-    float curveAmp = 1.6f;
-    float mouthRefY = 0.0f;
-    float anchorCenterY = -20.0f;
-    float anchorFloorY = -25.0f;
-    float vestRadius = 9.5f;
-    float minX = 0.0f;
-    float maxX = 0.0f;
-    float minZ = 0.0f;
-    float maxZ = 0.0f;
-};
-
-void collectChambers(double qMinX, double qMinZ, double qMaxX, double qMaxZ,
-    const CaveSeeds& s, std::vector<CaveChamber>& out) {
-    out.clear();
-    constexpr double kSearchPad = 92.0;
-    const int64_t cxMin = static_cast<int64_t>(std::floor((qMinX - kSearchPad) / kChamberCell));
-    const int64_t cxMax = static_cast<int64_t>(std::floor((qMaxX + kSearchPad) / kChamberCell));
-    const int64_t czMin = static_cast<int64_t>(std::floor((qMinZ - kSearchPad) / kChamberCell));
-    const int64_t czMax = static_cast<int64_t>(std::floor((qMaxZ + kSearchPad) / kChamberCell));
-
-    for (int64_t cz = czMin; cz <= czMax; ++cz) {
-        for (int64_t cx = cxMin; cx <= cxMax; ++cx) {
-            const uint64_t h0 = caveHash2D(cx, cz, s.chamberGrid);
-            const float roll = caveHashFloat(h0);
-            if (roll < 0.28f) continue;
-
-            const uint64_t h1 = caveSplitMix64(h0);
-            const uint64_t h2 = caveSplitMix64(h1);
-            const uint64_t h3 = caveSplitMix64(h2);
-            const uint64_t h4 = caveSplitMix64(h3);
-            const uint64_t h5 = caveSplitMix64(h4);
-
-            const double baseX = (static_cast<double>(cx) + 0.24 + 0.52 * caveHashFloat(h1)) * kChamberCell;
-            const double baseZ = (static_cast<double>(cz) + 0.24 + 0.52 * caveHashFloat(h2)) * kChamberCell;
-            if (baseX + 90.0 < qMinX || baseX - 90.0 > qMaxX || baseZ + 90.0 < qMinZ || baseZ - 90.0 > qMaxZ) {
-                continue;
-            }
-
-            // Nudge chamber center toward the strongest nearby tunnel so rooms connect into passages.
-            double bestX = baseX;
-            double bestZ = baseZ;
-            float bestT = sampleTunnelStrength(baseX, baseZ, s);
-            for (int k = 0; k < 8; ++k) {
-                const float ang = static_cast<float>(k) * (0.25f * kPi) + caveHashFloat(h3) * 0.5f;
-                const double candX = baseX + std::cos(ang) * 24.0;
-                const double candZ = baseZ + std::sin(ang) * 24.0;
-                const float t = sampleTunnelStrength(candX, candZ, s);
-                if (t > bestT) {
-                    bestT = t;
-                    bestX = candX;
-                    bestZ = candZ;
-                }
-            }
-
-            CaveChamber ch;
-            ch.cx = static_cast<float>(bestX);
-            ch.cz = static_cast<float>(bestZ);
-            const float yaw = caveHashFloat(h3) * 2.0f * kPi;
-            ch.cosYaw = std::cos(yaw);
-            ch.sinYaw = std::sin(yaw);
-            const float aspect = 0.76f + 0.52f * caveHashFloat(h4);
-            ch.warpPhase = caveHashFloat(h5) * 2.0f * kPi;
-
-            const float sizeT = caveHashFloat(caveSplitMix64(h5));
-            const float depthT = caveHashFloat(caveSplitMix64(h5 ^ 0x55AA33CCULL));
-
-            float baseR = 12.0f;
-            if (roll < 0.62f) {
-                // Grand rounded spherical/ellipsoidal cavern.
-                baseR = 13.5f + 7.5f * sizeT;
-                ch.floorDrop = 7.5f + 4.2f * sizeT;
-                ch.ceilRise = 9.2f + 5.0f * sizeT;
-                ch.targetCenterY = -26.0f - 18.0f * depthT;
-                ch.pullMargin = 22.0f;
-            }
-            else if (roll < 0.88f) {
-                // Deep descending abyssal rounded grotto.
-                baseR = 12.5f + 6.5f * sizeT;
-                ch.floorDrop = 8.0f + 4.5f * sizeT;
-                ch.ceilRise = 9.5f + 5.2f * sizeT;
-                ch.targetCenterY = -46.0f - 34.0f * depthT;
-                ch.pullMargin = 34.0f;
-            }
-            else {
-                // Mid-level rounded alcove.
-                baseR = 9.0f + 4.5f * sizeT;
-                ch.floorDrop = 5.2f + 2.4f * sizeT;
-                ch.ceilRise = 6.2f + 2.8f * sizeT;
-                ch.targetCenterY = -18.0f - 12.0f * depthT;
-                ch.pullMargin = 16.0f;
-            }
-
-            ch.radiusX = baseR * aspect;
-            ch.radiusZ = baseR / std::max(aspect, 0.55f);
-            ch.maxRadius = std::max(ch.radiusX, ch.radiusZ) * 1.18f + ch.pullMargin;
-
-            if (ch.cx + ch.maxRadius < static_cast<float>(qMinX) ||
-                ch.cx - ch.maxRadius > static_cast<float>(qMaxX) ||
-                ch.cz + ch.maxRadius < static_cast<float>(qMinZ) ||
-                ch.cz - ch.maxRadius > static_cast<float>(qMaxZ)) {
-                continue;
-            }
-            out.push_back(ch);
-        }
-    }
-}
-
-float evaluateAmbientDepth(double wx, double wz, float surfaceY,
-    const std::vector<CaveChamber>& chambers, const CaveSeeds& s) {
-    const float depthNoise = caveFbm2D(wx * 0.0040 - 5.3, wz * 0.0040 + 19.1, 3, s.depth);
-    const float abyssNoise = caveFbm2D(wx * 0.0020 + 27.4, wz * 0.0020 - 14.8, 2, s.region);
-    const float abyssDrop = smoothstep(-0.10f, 0.55f, abyssNoise) * 34.0f;
-    const float refSurf = std::clamp(surfaceY, -12.0f, 26.0f);
-    float deepCenter = -19.0f + refSurf * 0.20f + depthNoise * 18.0f - abyssDrop;
-
-    float pullSum = 0.0f;
-    float weightedTarget = 0.0f;
-    float maxPull = 0.0f;
-    for (const auto& ch : chambers) {
-        const float dx = static_cast<float>(wx) - ch.cx;
-        const float dz = static_cast<float>(wz) - ch.cz;
-        const float lx = (dx * ch.cosYaw - dz * ch.sinYaw) / std::max(ch.radiusX, 1.0f);
-        const float lz = (dx * ch.sinYaw + dz * ch.cosYaw) / std::max(ch.radiusZ, 1.0f);
-        const float normD = std::sqrt(lx * lx + lz * lz);
-        const float avgR = 0.5f * (ch.radiusX + ch.radiusZ);
-        const float outerNorm = 1.0f + ch.pullMargin / std::max(avgR, 1.0f);
-        if (normD >= outerNorm) continue;
-        const float p = smoothstep(outerNorm, 0.30f, normD);
-        weightedTarget += ch.targetCenterY * p;
-        pullSum += p;
-        maxPull = std::max(maxPull, p);
-    }
-    if (pullSum > 1e-5f) {
-        const float avgTarget = weightedTarget / pullSum;
-        deepCenter = deepCenter + (avgTarget - deepCenter) * maxPull;
-    }
-
-    // Softly keep underground tunnel centers beneath low valleys so only sculpted entrances breach the surface.
-    deepCenter = smoothMin(deepCenter, surfaceY - 11.2f, 3.5f);
-    return std::max(deepCenter, kCaveBedrockY + 5.5f);
+CaveCapsule makeCapsule(const Vector3& a, const Vector3& b, float ra, float rb, bool isPit) {
+    CaveCapsule c;
+    c.a = a;
+    c.b = b;
+    c.ra = ra;
+    c.rb = rb;
+    const float maxR = std::max(ra, rb);
+    c.minB = Vector3(std::min(a.x, b.x) - maxR, std::min(a.y, b.y) - maxR, std::min(a.z, b.z) - maxR);
+    c.maxB = Vector3(std::max(a.x, b.x) + maxR, std::max(a.y, b.y) + maxR, std::max(a.z, b.z) + maxR);
+    c.isPit = isPit;
+    return c;
 }
 
 template <typename SurfFn>
-void collectEntrances(double qMinX, double qMinZ, double qMaxX, double qMaxZ,
-    const CaveSeeds& s, SurfFn&& sampleSurf, std::vector<CaveEntrance>& out) {
-    out.clear();
-    constexpr double kSearchPad = 162.0;
-    const int64_t cxMin = static_cast<int64_t>(std::floor((qMinX - kSearchPad) / kEntranceCell));
-    const int64_t cxMax = static_cast<int64_t>(std::floor((qMaxX + kSearchPad) / kEntranceCell));
-    const int64_t czMin = static_cast<int64_t>(std::floor((qMinZ - kSearchPad) / kEntranceCell));
-    const int64_t czMax = static_cast<int64_t>(std::floor((qMaxZ + kSearchPad) / kEntranceCell));
+void collectCaveCapsules(double chunkMinX, double chunkMinZ, double chunkMaxX, double chunkMaxZ,
+    uint64_t seedBase, SurfFn&& sampleSurf, std::vector<CaveCapsule>& outCapsules,
+    float& outMinY, float& outMaxY) {
+    outCapsules.clear();
+    outMinY = 0.0f;
+    outMaxY = 0.0f;
 
-    std::vector<CaveChamber> localChambers;
+    constexpr double kSearchReach = 128.0;
+    const int64_t cxMin = static_cast<int64_t>(std::floor((chunkMinX - kSearchReach) / kCaveSystemCell));
+    const int64_t cxMax = static_cast<int64_t>(std::floor((chunkMaxX + kSearchReach) / kCaveSystemCell));
+    const int64_t czMin = static_cast<int64_t>(std::floor((chunkMinZ - kSearchReach) / kCaveSystemCell));
+    const int64_t czMax = static_cast<int64_t>(std::floor((chunkMaxZ + kSearchReach) / kCaveSystemCell));
+
+    const float qMinX = static_cast<float>(chunkMinX) - kCaveChunkPad;
+    const float qMaxX = static_cast<float>(chunkMaxX) + kCaveChunkPad;
+    const float qMinZ = static_cast<float>(chunkMinZ) - kCaveChunkPad;
+    const float qMaxZ = static_cast<float>(chunkMaxZ) + kCaveChunkPad;
+
+    bool anyAdded = false;
+    std::vector<CaveCapsule> sysCaps;
+    sysCaps.reserve(72);
+
     for (int64_t cz = czMin; cz <= czMax; ++cz) {
         for (int64_t cx = cxMin; cx <= cxMax; ++cx) {
-            const uint64_t h0 = caveHash2D(cx, cz, s.entranceGrid);
-            if (caveHashFloat(h0) > 0.58f) continue;
+            const uint64_t h0 = caveHash2D(cx, cz, seedBase);
+            const float roll = caveHashFloat(h0);
+            const bool nearOriginCell = (cx >= -1 && cx <= 1 && cz >= -1 && cz <= 1 && !(cx == 0 && cz == 0));
+            const float spawnChance = nearOriginCell ? 0.82f : 0.66f;
+            if (roll > spawnChance) continue;
 
-            const uint64_t h1 = caveSplitMix64(h0);
-            const uint64_t h2 = caveSplitMix64(h1);
-            const uint64_t h3 = caveSplitMix64(h2);
-            const uint64_t h4 = caveSplitMix64(h3);
-            const uint64_t h5 = caveSplitMix64(h4);
-
-            const double baseX = (static_cast<double>(cx) + 0.22 + 0.56 * caveHashFloat(h1)) * kEntranceCell;
-            const double baseZ = (static_cast<double>(cz) + 0.22 + 0.56 * caveHashFloat(h2)) * kEntranceCell;
-            if (std::hypot(baseX, baseZ) < 62.0) continue;
-
-            // Quick reject before snapping toward tunnels.
-            if (baseX + 154.0 < qMinX || baseX - 154.0 > qMaxX ||
-                baseZ + 154.0 < qMinZ || baseZ - 154.0 > qMaxZ) {
-                continue;
-            }
-
-            // Snap underground anchor to the strongest nearby tunnel so every entrance leads into real caves.
-            double ax = baseX;
-            double az = baseZ;
-            float bestT = sampleTunnelStrength(baseX, baseZ, s);
-            const float ringPhase = caveHashFloat(h3) * 2.0f * kPi;
-            for (int ring = 1; ring <= 2; ++ring) {
-                const double r = (ring == 1) ? 20.0 : 38.0;
-                for (int k = 0; k < 8; ++k) {
-                    const double ang = static_cast<double>(ringPhase) + static_cast<double>(k) * (0.25 * kPi) + static_cast<double>(ring) * 0.35;
-                    const double candX = baseX + std::cos(ang) * r;
-                    const double candZ = baseZ + std::sin(ang) * r;
-                    const float t = sampleTunnelStrength(candX, candZ, s);
-                    if (t > bestT) {
-                        bestT = t;
-                        ax = candX;
-                        az = candZ;
-                    }
-                }
-            }
-            if (bestT < 0.19f) continue;
-            if (std::hypot(ax, az) < 48.0) continue;
-
-            // Max reach from anchor is maxLength (68) + margin (42) = 110m.
-            if (ax + 112.0 < qMinX || ax - 112.0 > qMaxX ||
-                az + 112.0 < qMinZ || az - 112.0 > qMaxZ) {
-                continue;
-            }
-
-            // Choose an orientation facing away from dense tunnels and away from the origin spawn.
-            const float baseYaw = caveHashFloat(h4) * 2.0f * kPi;
-            float bestYaw = baseYaw;
-            float bestScore = 1e9f;
-            for (int k = 0; k < 6; ++k) {
-                const float yaw = baseYaw + static_cast<float>(k) * (kPi / 3.0f);
-                const double candMx = ax - std::cos(yaw) * 38.0;
-                const double candMz = az - std::sin(yaw) * 38.0;
-                const double distOrigin = std::hypot(candMx, candMz);
-                float score = sampleTunnelStrength(candMx, candMz, s);
-                if (distOrigin < 54.0) score += 10.0f;
-                if (score < bestScore) {
-                    bestScore = score;
-                    bestYaw = yaw;
-                }
-            }
-
-            const float dirX = std::cos(bestYaw);
-            const float dirZ = std::sin(bestYaw);
-
-            auto sampleAvgMouthY = [&](float mx, float mz) -> float {
-                float sum = sampleSurf(mx, mz) * 2.0f;
-                sum += sampleSurf(mx + 8.0f, mz);
-                sum += sampleSurf(mx - 8.0f, mz);
-                sum += sampleSurf(mx, mz + 8.0f);
-                sum += sampleSurf(mx, mz - 8.0f);
-                return sum * (1.0f / 6.0f);
+            uint64_t rngState = caveSplitMix64(h0 ^ 0xA4093822299F31D0ULL);
+            auto nextRand01 = [&rngState]() -> float {
+                rngState = caveSplitMix64(rngState);
+                return caveHashFloat(rngState);
             };
 
-            // Place the open deep pit a clean distance from the underground tunnel anchor.
-            const float halfWidth = 4.9f + 0.9f * caveHashFloat(h5);
-            const float pitRadius = 7.8f + 1.8f * caveHashFloat(caveSplitMix64(h5 ^ 0x3377AA55ULL));
-            const float pitDepth = 15.5f + 5.5f * caveHashFloat(caveSplitMix64(h5 ^ 0x99887766ULL));
-            const float length = 26.0f + 16.0f * caveHashFloat(caveSplitMix64(h5 ^ 0x55AA1122ULL));
-            const float mx = static_cast<float>(ax) - dirX * length;
-            const float mz = static_cast<float>(az) - dirZ * length;
-            if (std::hypot(mx, mz) < 52.0f) continue;
-            if (std::hypot(0.5 * (mx + ax), 0.5 * (mz + az)) < 42.0f) continue;
+            const double mouthX = (static_cast<double>(cx) + 0.22 + 0.56 * static_cast<double>(nextRand01())) * kCaveSystemCell;
+            const double mouthZ = (static_cast<double>(cz) + 0.22 + 0.56 * static_cast<double>(nextRand01())) * kCaveSystemCell;
+            if (std::hypot(mouthX, mouthZ) < 40.0) continue;
 
-            const float minX = std::min(mx, static_cast<float>(ax)) - 36.0f;
-            const float maxX = std::max(mx, static_cast<float>(ax)) + 36.0f;
-            const float minZ = std::min(mz, static_cast<float>(az)) - 36.0f;
-            const float maxZ = std::max(mz, static_cast<float>(az)) + 36.0f;
-            if (maxX < static_cast<float>(qMinX) || minX > static_cast<float>(qMaxX) ||
-                maxZ < static_cast<float>(qMinZ) || minZ > static_cast<float>(qMaxZ)) {
+            if (mouthX + kSearchReach < static_cast<double>(qMinX) ||
+                mouthX - kSearchReach > static_cast<double>(qMaxX) ||
+                mouthZ + kSearchReach < static_cast<double>(qMinZ) ||
+                mouthZ - kSearchReach > static_cast<double>(qMaxZ)) {
                 continue;
             }
 
-            const float mouthRefY = sampleAvgMouthY(mx, mz);
-            const float anchorSurfY = sampleSurf(static_cast<float>(ax), static_cast<float>(az));
-            collectChambers(ax - 2.0, az - 2.0, ax + 2.0, az + 2.0, s, localChambers);
+            sysCaps.clear();
+            const float mx = static_cast<float>(mouthX);
+            const float mz = static_cast<float>(mouthZ);
+            const float mouthSurfY = sampleSurf(mx, mz);
 
-            // Guarantee thick rock cover above the cylindrical cave portal opening inside the pit wall.
-            const float minCoverDrop = 2.0f * halfWidth + kMinRoofCover + 2.6f;
-            const float maxPitFloorY = mouthRefY - std::max(pitDepth, minCoverDrop);
-            const float pitFloorY = std::max(maxPitFloorY, kCaveBedrockY + 8.0f);
+            // 1. Clean circular pit opening descending nearly vertically from surface down to a rounded junction hub.
+            const float pitR = 4.6f + 1.1f * nextRand01();
+            const float pitDrop = 16.5f + 6.5f * nextRand01();
+            const float shaftAz = nextRand01() * 2.0f * kPi;
+            const float tiltDist = 2.0f + 3.2f * nextRand01();
+            const float hubX = mx + std::cos(shaftAz) * tiltDist;
+            const float hubZ = mz + std::sin(shaftAz) * tiltDist;
+            const float hubSurfY = sampleSurf(hubX, hubZ);
+            const float hubR = pitR * 1.18f;
+            float hubY = std::max(mouthSurfY - pitDrop, kCaveBedrockY + 12.0f);
+            hubY = std::min(hubY, hubSurfY - (hubR + kMinRoofCover));
 
-            float anchorCenterY = evaluateAmbientDepth(ax, az, anchorSurfY, localChambers, s);
-            anchorCenterY = std::clamp(anchorCenterY, kCaveBedrockY + 6.5f, pitFloorY + halfWidth - 0.5f);
-            float anchorFloorY = std::max(anchorCenterY - halfWidth, kCaveBedrockY + 4.0f);
-            anchorFloorY = std::min(anchorFloorY, pitFloorY - 1.5f);
-            anchorCenterY = anchorFloorY + halfWidth;
+            const Vector3 pitTop(mx, mouthSurfY + 8.5f, mz);
+            const Vector3 pitCollarEnd(mx, mouthSurfY - 2.6f, mz);
+            const Vector3 hubCenter(hubX, hubY, hubZ);
+            const Vector3 shaftMid(
+                mx + (hubX - mx) * 0.45f,
+                pitCollarEnd.y + (hubCenter.y - pitCollarEnd.y) * 0.50f,
+                mz + (hubZ - mz) * 0.45f
+            );
 
-            CaveEntrance e;
-            e.mouthX = mx;
-            e.mouthZ = mz;
-            e.anchorX = static_cast<float>(ax);
-            e.anchorZ = static_cast<float>(az);
-            e.dirX = dirX;
-            e.dirZ = dirZ;
-            e.length = length;
-            e.halfWidth = halfWidth;
-            e.pitRadius = pitRadius;
-            e.pitDepth = std::max(mouthRefY - pitFloorY, 14.0f);
-            e.pitFloorY = pitFloorY;
-            e.curvePhase = caveHashFloat(caveSplitMix64(h5)) * 2.0f * kPi;
-            e.curveAmp = 1.0f + 0.9f * caveHashFloat(caveSplitMix64(h5 ^ 0x11223344ULL));
-            e.mouthRefY = mouthRefY;
-            e.anchorFloorY = anchorFloorY;
-            e.anchorCenterY = anchorCenterY;
-            e.vestRadius = 8.5f + 2.2f * caveHashFloat(caveSplitMix64(h5 ^ 0xABCDEF01ULL));
-            e.minX = minX;
-            e.maxX = maxX;
-            e.minZ = minZ;
-            e.maxZ = maxZ;
-            out.push_back(e);
+            sysCaps.push_back(makeCapsule(pitTop, pitCollarEnd, pitR, pitR, true));
+            sysCaps.push_back(makeCapsule(pitCollarEnd, shaftMid, pitR, pitR * 0.96f, true));
+            sysCaps.push_back(makeCapsule(shaftMid, hubCenter, pitR * 0.96f, hubR, true));
+            sysCaps.push_back(makeCapsule(hubCenter, hubCenter, hubR, hubR, false));
+
+            // 2. Branch out in multiple distinct directions as smooth round cylindrical tunnels.
+            auto walkBranch = [&](Vector3 startPos, float startYaw, float startPitch, float baseR,
+                int numSteps, bool allowFork, float forkTurnDir) {
+                Vector3 cur = startPos;
+                float yaw = startYaw;
+                float pitch = startPitch;
+                float yawVel = 0.0f;
+                float curR = baseR;
+
+                for (int s = 0; s < numSteps; ++s) {
+                    yawVel = yawVel * 0.60f + (nextRand01() - 0.5f) * 0.42f;
+                    yaw += yawVel;
+                    pitch = std::clamp(pitch + (nextRand01() - 0.54f) * 0.18f, -0.40f, 0.24f);
+
+                    const float cosP = std::cos(pitch);
+                    const Vector3 dir(std::cos(yaw) * cosP, std::sin(pitch), std::sin(yaw) * cosP);
+                    const float stepLen = 6.5f + 2.0f * nextRand01();
+                    float nextR = std::clamp(baseR + (nextRand01() - 0.5f) * 0.65f, 3.3f, 5.2f);
+                    if (s == 4 || s == 9) {
+                        if (nextRand01() < 0.45f) {
+                            nextR = baseR * 1.42f;
+                        }
+                    }
+
+                    Vector3 nxt = cur + dir * stepLen;
+                    const float localSurf = sampleSurf(nxt.x, nxt.z);
+                    const float maxSafeY = localSurf - (nextR + kMinRoofCover);
+                    if (nxt.y > maxSafeY) {
+                        nxt.y = maxSafeY;
+                        pitch = std::min(pitch, -0.14f);
+                    }
+                    const float minSafeY = kCaveBedrockY + nextR + 3.0f;
+                    if (nxt.y < minSafeY) {
+                        nxt.y = minSafeY;
+                        pitch = std::max(pitch, 0.12f);
+                    }
+
+                    sysCaps.push_back(makeCapsule(cur, nxt, curR, nextR, false));
+
+                    if (allowFork && s == (2 + static_cast<int>(nextRand01() * 3.0f))) {
+                        const float sideYaw = yaw + forkTurnDir * (0.95f + 0.45f * nextRand01());
+                        const float sidePitch = std::clamp(pitch - 0.05f + (nextRand01() - 0.5f) * 0.16f, -0.35f, 0.18f);
+                        const float sideR = std::max(3.2f, baseR * 0.86f);
+                        const int sideSteps = 5 + static_cast<int>(nextRand01() * 4.0f);
+
+                        Vector3 sCur = nxt;
+                        float sy = sideYaw;
+                        float sp = sidePitch;
+                        float syVel = 0.0f;
+                        float scR = nextR * 0.90f;
+                        for (int k = 0; k < sideSteps; ++k) {
+                            syVel = syVel * 0.58f + (nextRand01() - 0.5f) * 0.40f;
+                            sy += syVel;
+                            sp = std::clamp(sp + (nextRand01() - 0.52f) * 0.16f, -0.38f, 0.22f);
+                            const float scP = std::cos(sp);
+                            const Vector3 sDir(std::cos(sy) * scP, std::sin(sp), std::sin(sy) * scP);
+                            const float sLen = 6.2f + 1.8f * nextRand01();
+                            const float snR = std::clamp(sideR + (nextRand01() - 0.5f) * 0.45f, 3.1f, 4.5f);
+                            Vector3 sNxt = sCur + sDir * sLen;
+                            const float sSurf = sampleSurf(sNxt.x, sNxt.z);
+                            const float sMaxY = sSurf - (snR + kMinRoofCover);
+                            if (sNxt.y > sMaxY) {
+                                sNxt.y = sMaxY;
+                                sp = std::min(sp, -0.14f);
+                            }
+                            const float sMinY = kCaveBedrockY + snR + 3.0f;
+                            if (sNxt.y < sMinY) {
+                                sNxt.y = sMinY;
+                                sp = std::max(sp, 0.12f);
+                            }
+                            sysCaps.push_back(makeCapsule(sCur, sNxt, scR, snR, false));
+                            sCur = sNxt;
+                            scR = snR;
+                        }
+                    }
+
+                    cur = nxt;
+                    curR = nextR;
+                }
+            };
+
+            const int branchCount = (nextRand01() < 0.52f) ? 4 : 3;
+            const float baseYaw = nextRand01() * 2.0f * kPi;
+            const float yawStep = (2.0f * kPi) / static_cast<float>(branchCount);
+            for (int bi = 0; bi < branchCount; ++bi) {
+                const float bYaw = baseYaw + static_cast<float>(bi) * yawStep + (nextRand01() - 0.5f) * 0.42f;
+                const float bPitch = -0.05f - 0.24f * nextRand01();
+                const float bRadius = 3.7f + 0.75f * nextRand01();
+                const int bSteps = 9 + static_cast<int>(nextRand01() * 6.0f);
+                const float forkSide = (bi % 2 == 0) ? 1.0f : -1.0f;
+                walkBranch(hubCenter, bYaw, bPitch, bRadius, bSteps, bi < 2, forkSide);
+            }
+
+            for (const auto& cap : sysCaps) {
+                if (cap.maxB.x < qMinX || cap.minB.x > qMaxX ||
+                    cap.maxB.z < qMinZ || cap.minB.z > qMaxZ) {
+                    continue;
+                }
+                if (!anyAdded) {
+                    outMinY = cap.minB.y;
+                    outMaxY = cap.maxB.y;
+                    anyAdded = true;
+                }
+                else {
+                    outMinY = std::min(outMinY, cap.minB.y);
+                    outMaxY = std::max(outMaxY, cap.maxB.y);
+                }
+                outCapsules.push_back(cap);
+            }
         }
     }
 }
 
-void evaluateEntranceLocal(const CaveEntrance& e, float wx, float wz,
-    float& outU, float& outV, float& outLocalHalfW) {
-    const float dx = wx - e.mouthX;
-    const float dz = wz - e.mouthZ;
-    outU = dx * e.dirX + dz * e.dirZ;
-    const float vRaw = -dx * e.dirZ + dz * e.dirX;
-    const float bendFade = smoothstep(e.pitRadius * 0.5f, e.pitRadius + 10.0f, outU);
-    const float bend = std::sin(outU * 0.095f + e.curvePhase) * e.curveAmp * bendFade;
-    outV = vRaw - bend;
-    const float portalFlare = 1.0f - smoothstep(0.0f, e.pitRadius + 4.0f, outU);
-    outLocalHalfW = e.halfWidth * (1.0f + 0.12f * portalFlare);
+float evalCapsuleDistance(const Vector3& p, const CaveCapsule& c) {
+    const float abx = c.b.x - c.a.x;
+    const float aby = c.b.y - c.a.y;
+    const float abz = c.b.z - c.a.z;
+    const float abLenSq = abx * abx + aby * aby + abz * abz;
+    float h = 0.0f;
+    if (abLenSq > 1e-8f) {
+        const float apx = p.x - c.a.x;
+        const float apy = p.y - c.a.y;
+        const float apz = p.z - c.a.z;
+        h = std::clamp((apx * abx + apy * aby + apz * abz) / abLenSq, 0.0f, 1.0f);
+    }
+    const float dx = p.x - (c.a.x + abx * h);
+    const float dy = p.y - (c.a.y + aby * h);
+    const float dz = p.z - (c.a.z + abz * h);
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const float r = c.ra + (c.rb - c.ra) * h;
+    return dist - r;
 }
 
-void applyEntranceSurfaceSculpt(float wx, float wz, const std::vector<CaveEntrance>& entrances,
-    float& ioSurfY, float& outSmoothMask, float& outMatBlend) {
-    float levelWeightSum = 0.0f;
-    float levelTargetSum = 0.0f;
-    float maxLevelWeight = 0.0f;
-    float sculptDelta = 0.0f;
-    outSmoothMask = 0.0f;
-    outMatBlend = 0.0f;
-
-    for (const auto& e : entrances) {
-        if (wx < e.minX || wx > e.maxX || wz < e.minZ || wz > e.maxZ) continue;
-        const float dx = wx - e.mouthX;
-        const float dz = wz - e.mouthZ;
-        const float pDist = std::sqrt(dx * dx + dz * dz);
-        const float outerR = e.pitRadius + 22.0f;
-        if (pDist > outerR) continue;
-
-        // Smooth circular halo around the sinkhole rim so edges stay rounded.
-        const float rimSmooth = 1.0f - quinticSmoothstep(e.pitRadius - 2.0f, e.pitRadius + 14.0f, pDist);
-        outSmoothMask = std::max(outSmoothMask, rimSmooth);
-
-        // Gently level surrounding ground toward the pit rim reference height.
-        const float lw = (1.0f - quinticSmoothstep(e.pitRadius + 2.0f, outerR, pDist)) * 0.88f;
-        if (lw > 1e-4f) {
-            levelWeightSum += lw;
-            levelTargetSum += e.mouthRefY * lw;
-            maxLevelWeight = std::max(maxLevelWeight, lw);
-        }
-
-        // Subtle sunken lip funneling gently toward the deep vertical pit edge.
-        const float lipDip = 1.0f - quinticSmoothstep(e.pitRadius * 0.65f, e.pitRadius + 7.5f, pDist);
-        sculptDelta -= 1.35f * lipDip;
-
-        // Organic rock collar encircling the pit opening and fading softly into biome ground.
-        const float ang = std::atan2(dz, dx);
-        const float edgeJitter = (std::sin(ang * 3.0f + e.curvePhase) * 1.15f
-            + std::cos(ang * 5.0f - e.curvePhase * 1.4f) * 0.65f);
-        const float matMask = 1.0f - smoothstep(e.pitRadius + 1.2f, e.pitRadius + 9.0f + edgeJitter, pDist);
-        outMatBlend = std::max(outMatBlend, matMask);
-    }
-
-    if (levelWeightSum > 1e-4f) {
-        const float targetY = levelTargetSum / levelWeightSum;
-        ioSurfY = ioSurfY + (targetY - ioSurfY) * maxLevelWeight;
-    }
-    ioSurfY += sculptDelta;
-}
-
-void evaluateCaveRaw(float worldX, float worldZ, float surfaceY,
-    const std::vector<CaveChamber>& chambers,
-    const std::vector<CaveEntrance>& entrances,
-    const CaveSeeds& s,
-    float& outFloorY, float& outCeilY, float& outMouthGlow, float& outMouthRel) {
-    const double wx = static_cast<double>(worldX);
-    const double wz = static_cast<double>(worldZ);
-
-    const float distFromOrigin = std::sqrt(worldX * worldX + worldZ * worldZ);
-    const float spawnSafe = smoothstep(22.0f, 40.0f, distFromOrigin);
-
-    const float ambTunnelR = sampleTunnelHalfHeight(wx, wz, s);
-
-    // Evaluate organic rounded ellipsoidal chambers and deep grottos.
-    float chamberFloorDrop = 0.0f;
-    float chamberCeilRise = 0.0f;
-    float chamberMaskMax = 0.0f;
-    for (const auto& ch : chambers) {
-        const float dx = worldX - ch.cx;
-        const float dz = worldZ - ch.cz;
-        const float lx = (dx * ch.cosYaw - dz * ch.sinYaw) / std::max(ch.radiusX, 1.0f);
-        const float lz = (dx * ch.sinYaw + dz * ch.cosYaw) / std::max(ch.radiusZ, 1.0f);
-        const float normD = std::sqrt(lx * lx + lz * lz);
-        if (normD >= 1.22f) continue;
-
-        const float angWarp = std::sin(std::atan2(lz, lx) * 3.0f + ch.warpPhase) * 0.05f;
-        const float noiseWarp = caveValueNoise2D(wx * 0.055 + ch.warpPhase, wz * 0.055 - ch.warpPhase, s.chamberWarp) * 0.06f;
-        const float d = std::max(0.0f, normD + angWarp + noiseWarp);
-        const float m = cylinderProfile(d);
-        if (m <= 0.001f) continue;
-
-        chamberMaskMax = std::max(chamberMaskMax, m);
-        chamberFloorDrop = smoothMaxZero(chamberFloorDrop, ch.floorDrop * m, 0.8f);
-        chamberCeilRise = smoothMaxZero(chamberCeilRise, ch.ceilRise * m, 0.8f);
-    }
-
-    const float ambCenter = evaluateAmbientDepth(wx, wz, surfaceY, chambers, s);
-    // Symmetric floor/ceiling half-heights produce true cylindrical tunnel cross-sections.
-    float ambFloorHalf = smoothMaxZero(ambTunnelR, chamberFloorDrop, 0.70f) * spawnSafe;
-    float ambCeilHalf = smoothMaxZero(ambTunnelR, chamberCeilRise, 0.70f) * spawnSafe;
-    const float ambMask = std::max(std::clamp(ambTunnelR * (1.0f / 5.0f), 0.0f, 1.0f), chamberMaskMax);
-
-    // Combine deep open pit entrances transitioning horizontally into cylindrical cave tunnels.
-    float entZoneMax = 0.0f;
-    float entZoneSum = 0.0f;
-    float entMidSum = 0.0f;
-    float entFloorHalf = 0.0f;
-    float entCeilHalf = 0.0f;
-    float entOpenLift = 0.0f;
-    float entOpenAllow = 0.0f;
-    float entMouthQuiet = 0.0f;
-    float pitCarveFloorY = surfaceY;
-    float pitCarveWeight = 0.0f;
-    outMouthGlow = 0.0f;
-    outMouthRel = 0.0f;
-
-    for (const auto& e : entrances) {
-        if (worldX < e.minX || worldX > e.maxX || worldZ < e.minZ || worldZ > e.maxZ) continue;
-        float u = 0.0f, v = 0.0f, halfW = 0.0f;
-        evaluateEntranceLocal(e, worldX, worldZ, u, v, halfW);
-        const float dx = worldX - e.mouthX;
-        const float dz = worldZ - e.mouthZ;
-        const float pDist = std::sqrt(dx * dx + dz * dz);
-        if (pDist > e.pitRadius + 20.0f && (u < -e.pitRadius - 4.0f || u > e.length + 18.0f || std::abs(v) > halfW + 18.0f)) {
+float evalCapsulesAirSdf(const Vector3& p, const std::vector<CaveCapsule>& caps, float surfY, bool withNoise) {
+    if (caps.empty()) return 1e5f;
+    float d1 = 1e5f;
+    float d2 = 1e5f;
+    for (const auto& c : caps) {
+        if (p.x < c.minB.x - 3.0f || p.x > c.maxB.x + 3.0f ||
+            p.y < c.minB.y - 3.0f || p.y > c.maxB.y + 3.0f ||
+            p.z < c.minB.z - 3.0f || p.z > c.maxB.z + 3.0f) {
             continue;
         }
-
-        // Organic wobble keeps the sinkhole pit and connecting tunnel looking carved from natural rock.
-        const float rimWobble = caveValueNoise2D(wx * 0.11 + e.curvePhase, wz * 0.11 - e.curvePhase, s.entranceWobble) * 0.85f;
-        const float effPitR = std::max(5.5f, e.pitRadius + rimWobble);
-        const float pNorm = pDist / effPitR;
-
-        // Steep-walled deep pit shaft plunging directly down to pitFloorY, flush at rim (pNorm == 1).
-        if (pNorm < 1.0f) {
-            const float shaftShape = std::pow(std::max(0.0f, 1.0f - pNorm * pNorm), 0.34f);
-            const float pitY = surfaceY + (e.pitFloorY - surfaceY) * shaftShape;
-            if (pitCarveWeight <= 0.0f || pitY < pitCarveFloorY) {
-                pitCarveFloorY = pitY;
-            }
-            pitCarveWeight = 1.0f;
+        const float d = evalCapsuleDistance(p, c);
+        if (d < d1) {
+            d2 = d1;
+            d1 = d;
         }
-
-        // Connecting cylindrical cave tunnel starting at the bottom of the pit and running to anchorX/anchorZ.
-        const float av = std::abs(v);
-        const float wallWobble = caveValueNoise2D(wx * 0.085, wz * 0.085, s.entranceWobble) * 0.25f * smoothstep(e.pitRadius * 0.5f, e.pitRadius + 8.0f, u);
-        const float effHalfW = std::max(3.6f, halfW + wallWobble);
-        const float vCyl = cylinderProfile(av / effHalfW);
-
-        // Ramp the tunnel gently inside the pit wall so outer rim vertices stay strictly solid at surfaceY.
-        const float tunnelU = smoothstep(effPitR * 0.15f, effPitR * 0.65f, u)
-            * (1.0f - smoothstep(e.length - 3.0f, e.length + 7.0f, u));
-        const float tunnelProfile = tunnelU * vCyl;
-
-        // Rounded spherical vestibule joining the entrance cylinder into the ambient tunnel network.
-        const float vdx = worldX - e.anchorX;
-        const float vdz = worldZ - e.anchorZ;
-        const float vDist = std::sqrt(vdx * vdx + vdz * vdz);
-        const float vestMask = cylinderProfile(vDist / std::max(e.vestRadius, 1.0f));
-
-        const float combinedProfile = smoothMaxZero(tunnelProfile, vestMask, 0.14f);
-
-        const float slopeT = std::clamp(u / std::max(e.length, 1.0f), 0.0f, 1.0f);
-        const float smoothT = slopeT * slopeT * (3.0f - 2.0f * slopeT);
-        const float tunnelFloorY = std::max(e.pitFloorY + (e.anchorFloorY - e.pitFloorY) * smoothT, kCaveBedrockY + 2.0f);
-        const float tunnelMidY = tunnelFloorY + effHalfW;
-        const float tunnelHalf = effHalfW * combinedProfile;
-
-        entFloorHalf = smoothMaxZero(entFloorHalf, tunnelHalf, 0.45f);
-        entCeilHalf = smoothMaxZero(entCeilHalf, tunnelHalf, 0.45f);
-
-        // Keep the entire pit shaft cleanly open to the sky while keeping a solid overhang over the cave portal.
-        const float pitOpen = 1.0f - smoothstep(effPitR - 0.55f, effPitR + 0.50f, pDist);
-        entOpenLift = std::max(entOpenLift, pitOpen);
-
-        const float portalCoverCut = smoothstep(effPitR * 0.62f, effPitR * 0.96f, u)
-            * (1.0f - smoothstep(effHalfW + 0.8f, effHalfW + 3.2f, av));
-        const float pitAllowCollar = (1.0f - smoothstep(effPitR + 1.8f, effPitR + 4.5f, pDist)) * (1.0f - portalCoverCut);
-        entOpenAllow = std::max(entOpenAllow, pitAllowCollar);
-
-        // Quiet stray ambient tunnels around the pit walls so random tunnels don't slice through the pit rim.
-        const float quietPit = 1.0f - smoothstep(effPitR + 3.5f, effPitR + 13.0f, pDist);
-        const float quietPortalPass = smoothstep(effPitR * 0.45f, effPitR + 2.5f, u)
-            * (1.0f - smoothstep(effHalfW + 2.0f, effHalfW + 6.0f, av));
-        entMouthQuiet = std::max(entMouthQuiet, quietPit * (1.0f - quietPortalPass));
-
-        const float zPit = (1.0f - smoothstep(effPitR + 3.5f, effPitR + 12.0f, pDist));
-        const float zTunnel = smoothstep(effPitR * 0.20f, effPitR * 0.70f, u) * (1.0f - smoothstep(e.length - 5.0f, e.length + 12.0f, u))
-            * (1.0f - smoothstep(effHalfW + 6.0f, effHalfW + 12.0f, av));
-        const float zWeight = std::max(std::max(zPit, zTunnel), vestMask * 0.90f);
-        if (zWeight > 1e-4f) {
-            // Keep centerY flush with surfaceY on the outer pit rim ring so wall edges meet surface cleanly.
-            const float tunnelActive = smoothstep(effPitR * 0.20f, effPitR * 0.75f, u)
-                * (1.0f - smoothstep(effHalfW + 2.0f, effHalfW + 7.0f, av));
-            const float localMid = surfaceY + (tunnelMidY - surfaceY) * std::max(tunnelActive, vestMask);
-            entZoneSum += zWeight;
-            entMidSum += localMid * zWeight;
-            entZoneMax = std::max(entZoneMax, zWeight);
-        }
-
-        // Surface-relative smoothing around the pit rim keeps rim floor flush with surface height.
-        const float relPit = 1.0f - smoothstep(effPitR + 0.5f, effPitR + 5.5f, pDist);
-        outMouthRel = std::max(outMouthRel, relPit * (1.0f - portalCoverCut));
-
-        // Daylight falls straight down into the pit and spills deep into the horizontal cave mouth.
-        const float glowPit = 1.0f - smoothstep(effPitR * 0.5f, effPitR + 2.0f, pDist);
-        const float glowTunnel = smoothstep(0.0f, effPitR * 0.6f, u)
-            * (1.0f - smoothstep(effPitR + 4.0f, effPitR + 26.0f, u))
-            * (1.0f - smoothstep(effHalfW + 1.5f, effHalfW + 4.0f, av));
-        outMouthGlow = std::max(outMouthGlow, std::max(glowPit * 0.95f, glowTunnel * 0.72f));
-    }
-
-    ambFloorHalf *= (1.0f - entMouthQuiet);
-    ambCeilHalf *= (1.0f - entMouthQuiet);
-
-    float centerY = ambCenter;
-    if (entZoneSum > 1e-4f) {
-        const float avgEntMid = entMidSum / entZoneSum;
-        centerY = centerY + (avgEntMid - centerY) * entZoneMax;
-    }
-    centerY = std::min(centerY, surfaceY);
-
-    float floorHalf = smoothMaxZero(ambFloorHalf, entFloorHalf, 0.45f);
-    float ceilHalf = smoothMaxZero(ambCeilHalf, entCeilHalf, 0.45f);
-
-    const float detailWeight = smoothstep(0.20f, 0.65f, std::max(ambMask * spawnSafe, std::min(floorHalf * 0.25f, 1.0f)))
-        * (1.0f - entMouthQuiet);
-    const float floorDetail = (detailWeight > 0.001f)
-        ? (caveFbm2D(wx * 0.044, wz * 0.044, 2, s.detailFloor) * 0.14f * detailWeight)
-        : 0.0f;
-    const float ceilDetail = (detailWeight > 0.001f)
-        ? (caveFbm2D(wx * 0.042 + 5.2, wz * 0.042 - 8.7, 2, s.detailCeil) * 0.18f * detailWeight)
-        : 0.0f;
-
-    // Subtle rocky ribs/ledges preserve the clean cylindrical cross-section.
-    const float outcropMask = smoothstep(0.45f, 0.78f,
-        caveFbm2D(wx * 0.017 + 7.3, wz * 0.017 - 11.4, 2, s.outcropGate))
-        * (1.0f - entMouthQuiet) * spawnSafe;
-    float ceilSpur = 0.0f;
-    float floorSpur = 0.0f;
-    if (outcropMask > 0.001f) {
-        const float cRaw = 1.0f - std::abs(caveValueNoise2D(wx * 0.068 + 3.1, wz * 0.068 - 5.7, s.outcropDetail));
-        const float fRaw = 1.0f - std::abs(caveValueNoise2D(wx * 0.056 - 9.4, wz * 0.056 + 4.2, s.outcropDetail ^ 0xA5A5ULL));
-        ceilSpur = outcropMask * (cRaw * cRaw * cRaw) * smoothstep(2.8f, 4.6f, ceilHalf) * 0.65f;
-        floorSpur = outcropMask * (fRaw * fRaw) * smoothstep(2.6f, 4.2f, floorHalf) * 0.35f;
-    }
-
-    float floorY = centerY - floorHalf + floorDetail + floorSpur;
-    float ceilY = centerY + ceilHalf + ceilDetail - ceilSpur;
-
-    // Merge the steep open pit shaft directly into the cave floor so the pit continues seamlessly as a tunnel.
-    if (pitCarveWeight > 0.001f) {
-        floorY = std::min(floorY, pitCarveFloorY);
-        if (entOpenLift > 0.01f) {
-            ceilY = std::max(ceilY, surfaceY + 1.25f * entOpenLift);
+        else if (d < d2) {
+            d2 = d;
         }
     }
-
-    const float maxRoofY = surfaceY - kMinRoofCover * (1.0f - entOpenAllow);
-    ceilY = std::min(ceilY, maxRoofY);
-    ceilY += 1.25f * entOpenLift;
-
-    floorY = std::max(floorY, kCaveBedrockY);
-    floorY = std::min(floorY, surfaceY);
-    if (ceilY < floorY) {
-        const float mid = 0.5f * (floorY + ceilY);
-        floorY = mid;
-        ceilY = mid;
+    float dCave = (d2 < 1e4f) ? smoothMin(d1, d2, kCaveSmoothK) : d1;
+    if (withNoise && dCave < 2.2f) {
+        const float depth = surfY - p.y;
+        const float noiseGate = smoothstep(1.4f, 4.2f, depth);
+        if (noiseGate > 0.001f) {
+            const float rockTex =
+                (std::sin(p.x * 0.58f + std::cos(p.z * 0.51f)) * std::cos(p.y * 0.63f + p.x * 0.29f)
+               + 0.45f * std::sin(p.z * 1.07f - p.y * 0.88f + std::sin(p.x * 0.83f))) * 0.14f;
+            dCave += rockTex * noiseGate;
+        }
     }
-
-    outFloorY = floorY;
-    outCeilY = ceilY;
+    return dCave;
 }
+
+float combineSolidSdfExact(float dSurf, float dCave) {
+    if (dCave >= 0.0f && dSurf <= 1.05f) {
+        return dSurf;
+    }
+    return std::min(dSurf, dCave);
+}
+
+// Paul Bourke Marching Cubes edge bitmasks (corners 0..7 -> edges 0..11).
+constexpr int kMcEdgeTable[256] = {
+    0x000, 0x109, 0x203, 0x30a, 0x406, 0x50f, 0x605, 0x70c,
+    0x80c, 0x905, 0xa0f, 0xb06, 0xc0a, 0xd03, 0xe09, 0xf00,
+    0x190, 0x099, 0x393, 0x29a, 0x596, 0x49f, 0x795, 0x69c,
+    0x99c, 0x895, 0xb9f, 0xa96, 0xd9a, 0xc93, 0xf99, 0xe90,
+    0x230, 0x339, 0x033, 0x13a, 0x636, 0x73f, 0x435, 0x53c,
+    0xa3c, 0xb35, 0x83f, 0x936, 0xe3a, 0xf33, 0xc39, 0xd30,
+    0x3a0, 0x2a9, 0x1a3, 0x0aa, 0x7a6, 0x6af, 0x5a5, 0x4ac,
+    0xbac, 0xaa5, 0x9af, 0x8a6, 0xfaa, 0xea3, 0xda9, 0xca0,
+    0x460, 0x569, 0x663, 0x76a, 0x066, 0x16f, 0x265, 0x36c,
+    0xc6c, 0xd65, 0xe6f, 0xf66, 0x86a, 0x963, 0xa69, 0xb60,
+    0x5f0, 0x4f9, 0x7f3, 0x6fa, 0x1f6, 0x0ff, 0x3f5, 0x2fc,
+    0xdfc, 0xcf5, 0xfff, 0xef6, 0x9fa, 0x8f3, 0xbf9, 0xaf0,
+    0x650, 0x759, 0x453, 0x55a, 0x256, 0x35f, 0x055, 0x15c,
+    0xe5c, 0xf55, 0xc5f, 0xd56, 0xa5a, 0xb53, 0x859, 0x950,
+    0x7c0, 0x6c9, 0x5c3, 0x4ca, 0x3c6, 0x2cf, 0x1c5, 0x0cc,
+    0xfcc, 0xec5, 0xdcf, 0xcc6, 0xbca, 0xac3, 0x9c9, 0x8c0,
+    0x8c0, 0x9c9, 0xac3, 0xbca, 0xcc6, 0xdcf, 0xec5, 0xfcc,
+    0x0cc, 0x1c5, 0x2cf, 0x3c6, 0x4ca, 0x5c3, 0x6c9, 0x7c0,
+    0x950, 0x859, 0xb53, 0xa5a, 0xd56, 0xc5f, 0xf55, 0xe5c,
+    0x15c, 0x055, 0x35f, 0x256, 0x55a, 0x453, 0x759, 0x650,
+    0xaf0, 0xbf9, 0x8f3, 0x9fa, 0xef6, 0xfff, 0xcf5, 0xdfc,
+    0x2fc, 0x3f5, 0x0ff, 0x1f6, 0x6fa, 0x7f3, 0x4f9, 0x5f0,
+    0xb60, 0xa69, 0x963, 0x86a, 0xf66, 0xe6f, 0xd65, 0xc6c,
+    0x36c, 0x265, 0x16f, 0x066, 0x76a, 0x663, 0x569, 0x460,
+    0xca0, 0xda9, 0xea3, 0xfaa, 0x8a6, 0x9af, 0xaa5, 0xbac,
+    0x4ac, 0x5a5, 0x6af, 0x7a6, 0x0aa, 0x1a3, 0x2a9, 0x3a0,
+    0xd30, 0xc39, 0xf33, 0xe3a, 0x936, 0x83f, 0xb35, 0xa3c,
+    0x53c, 0x435, 0x73f, 0x636, 0x13a, 0x033, 0x339, 0x230,
+    0xe90, 0xf99, 0xc93, 0xd9a, 0xa96, 0xb9f, 0x895, 0x99c,
+    0x69c, 0x795, 0x49f, 0x596, 0x29a, 0x393, 0x099, 0x190,
+    0xf00, 0xe09, 0xd03, 0xc0a, 0xb06, 0xa0f, 0x905, 0x80c,
+    0x70c, 0x605, 0x50f, 0x406, 0x30a, 0x203, 0x109, 0x000
+};
+
+constexpr int8_t kMcTriTable[256][16] = {
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,1,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,8,3,9,8,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,1,2,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,2,10,0,2,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {2,8,3,2,10,8,10,9,8,-1,-1,-1,-1,-1,-1,-1},
+    {3,11,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,11,2,8,11,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,9,0,2,3,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,11,2,1,9,11,9,8,11,-1,-1,-1,-1,-1,-1,-1},
+    {3,10,1,11,10,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,10,1,0,8,10,8,11,10,-1,-1,-1,-1,-1,-1,-1},
+    {3,9,0,3,11,9,11,10,9,-1,-1,-1,-1,-1,-1,-1},
+    {9,8,10,10,8,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,3,0,7,3,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,1,9,8,4,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,1,9,4,7,1,7,3,1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,8,4,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,4,7,3,0,4,1,2,10,-1,-1,-1,-1,-1,-1,-1},
+    {9,2,10,9,0,2,8,4,7,-1,-1,-1,-1,-1,-1,-1},
+    {2,10,9,2,9,7,2,7,3,7,9,4,-1,-1,-1,-1},
+    {8,4,7,3,11,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {11,4,7,11,2,4,2,0,4,-1,-1,-1,-1,-1,-1,-1},
+    {9,0,1,8,4,7,2,3,11,-1,-1,-1,-1,-1,-1,-1},
+    {4,7,11,9,4,11,9,11,2,9,2,1,-1,-1,-1,-1},
+    {3,10,1,3,11,10,7,8,4,-1,-1,-1,-1,-1,-1,-1},
+    {1,11,10,1,4,11,1,0,4,7,11,4,-1,-1,-1,-1},
+    {4,7,8,9,0,11,9,11,10,11,0,3,-1,-1,-1,-1},
+    {4,7,11,4,11,9,9,11,10,-1,-1,-1,-1,-1,-1,-1},
+    {9,5,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,5,4,0,8,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,5,4,1,5,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {8,5,4,8,3,5,3,1,5,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,9,5,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,0,8,1,2,10,4,9,5,-1,-1,-1,-1,-1,-1,-1},
+    {5,2,10,5,4,2,4,0,2,-1,-1,-1,-1,-1,-1,-1},
+    {2,10,5,3,2,5,3,5,4,3,4,8,-1,-1,-1,-1},
+    {9,5,4,2,3,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,11,2,0,8,11,4,9,5,-1,-1,-1,-1,-1,-1,-1},
+    {0,5,4,0,1,5,2,3,11,-1,-1,-1,-1,-1,-1,-1},
+    {2,1,5,2,5,8,2,8,11,4,8,5,-1,-1,-1,-1},
+    {10,3,11,10,1,3,9,5,4,-1,-1,-1,-1,-1,-1,-1},
+    {4,9,5,0,8,1,8,10,1,8,11,10,-1,-1,-1,-1},
+    {5,4,0,5,0,11,5,11,10,11,0,3,-1,-1,-1,-1},
+    {5,4,8,5,8,10,10,8,11,-1,-1,-1,-1,-1,-1,-1},
+    {9,7,8,5,7,9,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,3,0,9,5,3,5,7,3,-1,-1,-1,-1,-1,-1,-1},
+    {0,7,8,0,1,7,1,5,7,-1,-1,-1,-1,-1,-1,-1},
+    {1,5,3,3,5,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,7,8,9,5,7,10,1,2,-1,-1,-1,-1,-1,-1,-1},
+    {10,1,2,9,5,0,5,3,0,5,7,3,-1,-1,-1,-1},
+    {8,0,2,8,2,5,8,5,7,10,5,2,-1,-1,-1,-1},
+    {2,10,5,2,5,3,3,5,7,-1,-1,-1,-1,-1,-1,-1},
+    {7,9,5,7,8,9,3,11,2,-1,-1,-1,-1,-1,-1,-1},
+    {9,5,7,9,7,2,9,2,0,2,7,11,-1,-1,-1,-1},
+    {2,3,11,0,1,8,1,7,8,1,5,7,-1,-1,-1,-1},
+    {11,2,1,11,1,7,7,1,5,-1,-1,-1,-1,-1,-1,-1},
+    {9,5,8,8,5,7,10,1,3,10,3,11,-1,-1,-1,-1},
+    {5,7,0,5,0,9,7,11,0,1,0,10,11,10,0,-1},
+    {11,10,0,11,0,3,10,5,0,8,0,7,5,7,0,-1},
+    {11,10,5,7,11,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {10,6,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,5,10,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,0,1,5,10,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,8,3,1,9,8,5,10,6,-1,-1,-1,-1,-1,-1,-1},
+    {1,6,5,2,6,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,6,5,1,2,6,3,0,8,-1,-1,-1,-1,-1,-1,-1},
+    {9,6,5,9,0,6,0,2,6,-1,-1,-1,-1,-1,-1,-1},
+    {5,9,8,5,8,2,5,2,6,3,2,8,-1,-1,-1,-1},
+    {2,3,11,10,6,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {11,0,8,11,2,0,10,6,5,-1,-1,-1,-1,-1,-1,-1},
+    {0,1,9,2,3,11,5,10,6,-1,-1,-1,-1,-1,-1,-1},
+    {5,10,6,1,9,2,9,11,2,9,8,11,-1,-1,-1,-1},
+    {6,3,11,6,5,3,5,1,3,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,11,0,11,5,0,5,1,5,11,6,-1,-1,-1,-1},
+    {3,11,6,0,3,6,0,6,5,0,5,9,-1,-1,-1,-1},
+    {6,5,9,6,9,11,11,9,8,-1,-1,-1,-1,-1,-1,-1},
+    {5,10,6,4,7,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,3,0,4,7,3,6,5,10,-1,-1,-1,-1,-1,-1,-1},
+    {1,9,0,5,10,6,8,4,7,-1,-1,-1,-1,-1,-1,-1},
+    {10,6,5,1,9,7,1,7,3,7,9,4,-1,-1,-1,-1},
+    {6,1,2,6,5,1,4,7,8,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,5,5,2,6,3,0,4,3,4,7,-1,-1,-1,-1},
+    {8,4,7,9,0,5,0,6,5,0,2,6,-1,-1,-1,-1},
+    {7,3,9,7,9,4,3,2,9,5,9,6,2,6,9,-1},
+    {3,11,2,7,8,4,10,6,5,-1,-1,-1,-1,-1,-1,-1},
+    {5,10,6,4,7,2,4,2,0,2,7,11,-1,-1,-1,-1},
+    {0,1,9,4,7,8,2,3,11,5,10,6,-1,-1,-1,-1},
+    {9,2,1,9,11,2,9,4,11,7,11,4,5,10,6,-1},
+    {8,4,7,3,11,5,3,5,1,5,11,6,-1,-1,-1,-1},
+    {5,1,11,5,11,6,1,0,11,7,11,4,0,4,11,-1},
+    {0,5,9,0,6,5,0,3,6,11,6,3,8,4,7,-1},
+    {6,5,9,6,9,11,4,7,9,7,11,9,-1,-1,-1,-1},
+    {10,4,9,6,4,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,10,6,4,9,10,0,8,3,-1,-1,-1,-1,-1,-1,-1},
+    {10,0,1,10,6,0,6,4,0,-1,-1,-1,-1,-1,-1,-1},
+    {8,3,1,8,1,6,8,6,4,6,1,10,-1,-1,-1,-1},
+    {1,4,9,1,2,4,2,6,4,-1,-1,-1,-1,-1,-1,-1},
+    {3,0,8,1,2,9,2,4,9,2,6,4,-1,-1,-1,-1},
+    {0,2,4,4,2,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {8,3,2,8,2,4,4,2,6,-1,-1,-1,-1,-1,-1,-1},
+    {10,4,9,10,6,4,11,2,3,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,2,2,8,11,4,9,10,4,10,6,-1,-1,-1,-1},
+    {3,11,2,0,1,6,0,6,4,6,1,10,-1,-1,-1,-1},
+    {6,4,1,6,1,10,4,8,1,2,1,11,8,11,1,-1},
+    {9,6,4,9,3,6,9,1,3,11,6,3,-1,-1,-1,-1},
+    {8,11,1,8,1,0,11,6,1,9,1,4,6,4,1,-1},
+    {3,11,6,3,6,0,0,6,4,-1,-1,-1,-1,-1,-1,-1},
+    {6,4,8,11,6,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {7,10,6,7,8,10,8,9,10,-1,-1,-1,-1,-1,-1,-1},
+    {0,7,3,0,10,7,0,9,10,6,7,10,-1,-1,-1,-1},
+    {10,6,7,1,10,7,1,7,8,1,8,0,-1,-1,-1,-1},
+    {10,6,7,10,7,1,1,7,3,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,6,1,6,8,1,8,9,8,6,7,-1,-1,-1,-1},
+    {2,6,9,2,9,1,6,7,9,0,9,3,7,3,9,-1},
+    {7,8,0,7,0,6,6,0,2,-1,-1,-1,-1,-1,-1,-1},
+    {7,3,2,6,7,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {2,3,11,10,6,8,10,8,9,8,6,7,-1,-1,-1,-1},
+    {2,0,7,2,7,11,0,9,7,6,7,10,9,10,7,-1},
+    {1,8,0,1,7,8,1,10,7,6,7,10,2,3,11,-1},
+    {11,2,1,11,1,7,10,6,1,6,7,1,-1,-1,-1,-1},
+    {8,9,6,8,6,7,9,1,6,11,6,3,1,3,6,-1},
+    {0,9,1,11,6,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {7,8,0,7,0,6,3,11,0,11,6,0,-1,-1,-1,-1},
+    {7,11,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {7,6,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,0,8,11,7,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,1,9,11,7,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {8,1,9,8,3,1,11,7,6,-1,-1,-1,-1,-1,-1,-1},
+    {10,1,2,6,11,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,3,0,8,6,11,7,-1,-1,-1,-1,-1,-1,-1},
+    {2,9,0,2,10,9,6,11,7,-1,-1,-1,-1,-1,-1,-1},
+    {6,11,7,2,10,3,10,8,3,10,9,8,-1,-1,-1,-1},
+    {7,2,3,6,2,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {7,0,8,7,6,0,6,2,0,-1,-1,-1,-1,-1,-1,-1},
+    {2,7,6,2,3,7,0,1,9,-1,-1,-1,-1,-1,-1,-1},
+    {1,6,2,1,8,6,1,9,8,8,7,6,-1,-1,-1,-1},
+    {10,7,6,10,1,7,1,3,7,-1,-1,-1,-1,-1,-1,-1},
+    {10,7,6,1,7,10,1,8,7,1,0,8,-1,-1,-1,-1},
+    {0,3,7,0,7,10,0,10,9,6,10,7,-1,-1,-1,-1},
+    {7,6,10,7,10,8,8,10,9,-1,-1,-1,-1,-1,-1,-1},
+    {6,8,4,11,8,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,6,11,3,0,6,0,4,6,-1,-1,-1,-1,-1,-1,-1},
+    {8,6,11,8,4,6,9,0,1,-1,-1,-1,-1,-1,-1,-1},
+    {9,4,6,9,6,3,9,3,1,11,3,6,-1,-1,-1,-1},
+    {6,8,4,6,11,8,2,10,1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,3,0,11,0,6,11,0,4,6,-1,-1,-1,-1},
+    {4,11,8,4,6,11,0,2,9,2,10,9,-1,-1,-1,-1},
+    {10,9,3,10,3,2,9,4,3,11,3,6,4,6,3,-1},
+    {8,2,3,8,4,2,4,6,2,-1,-1,-1,-1,-1,-1,-1},
+    {0,4,2,4,6,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,9,0,2,3,4,2,4,6,4,3,8,-1,-1,-1,-1},
+    {1,9,4,1,4,2,2,4,6,-1,-1,-1,-1,-1,-1,-1},
+    {8,1,3,8,6,1,8,4,6,6,10,1,-1,-1,-1,-1},
+    {10,1,0,10,0,6,6,0,4,-1,-1,-1,-1,-1,-1,-1},
+    {4,6,3,4,3,8,6,10,3,0,3,9,10,9,3,-1},
+    {10,9,4,6,10,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,9,5,7,6,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,4,9,5,11,7,6,-1,-1,-1,-1,-1,-1,-1},
+    {5,0,1,5,4,0,7,6,11,-1,-1,-1,-1,-1,-1,-1},
+    {11,7,6,8,3,4,3,5,4,3,1,5,-1,-1,-1,-1},
+    {9,5,4,10,1,2,7,6,11,-1,-1,-1,-1,-1,-1,-1},
+    {6,11,7,1,2,10,0,8,3,4,9,5,-1,-1,-1,-1},
+    {7,6,11,5,4,10,4,2,10,4,0,2,-1,-1,-1,-1},
+    {3,4,8,3,5,4,3,2,5,10,5,2,11,7,6,-1},
+    {7,2,3,7,6,2,5,4,9,-1,-1,-1,-1,-1,-1,-1},
+    {9,5,4,0,8,6,0,6,2,6,8,7,-1,-1,-1,-1},
+    {3,6,2,3,7,6,1,5,0,5,4,0,-1,-1,-1,-1},
+    {6,2,8,6,8,7,2,1,8,4,8,5,1,5,8,-1},
+    {9,5,4,10,1,6,1,7,6,1,3,7,-1,-1,-1,-1},
+    {1,6,10,1,7,6,1,0,7,8,7,0,9,5,4,-1},
+    {4,0,10,4,10,5,0,3,10,6,10,7,3,7,10,-1},
+    {7,6,10,7,10,8,5,4,10,4,8,10,-1,-1,-1,-1},
+    {6,9,5,6,11,9,11,8,9,-1,-1,-1,-1,-1,-1,-1},
+    {3,6,11,0,6,3,0,5,6,0,9,5,-1,-1,-1,-1},
+    {0,11,8,0,5,11,0,1,5,5,6,11,-1,-1,-1,-1},
+    {6,11,3,6,3,5,5,3,1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,10,9,5,11,9,11,8,11,5,6,-1,-1,-1,-1},
+    {0,11,3,0,6,11,0,9,6,5,6,9,1,2,10,-1},
+    {11,8,5,11,5,6,8,0,5,10,5,2,0,2,5,-1},
+    {6,11,3,6,3,5,2,10,3,10,5,3,-1,-1,-1,-1},
+    {5,8,9,5,2,8,5,6,2,3,8,2,-1,-1,-1,-1},
+    {9,5,6,9,6,0,0,6,2,-1,-1,-1,-1,-1,-1,-1},
+    {1,5,8,1,8,0,5,6,8,3,8,2,6,2,8,-1},
+    {1,5,6,2,1,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,3,6,1,6,10,3,8,6,5,6,9,8,9,6,-1},
+    {10,1,0,10,0,6,9,5,0,5,6,0,-1,-1,-1,-1},
+    {0,3,8,5,6,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {10,5,6,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {11,5,10,7,5,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {11,5,10,11,7,5,8,3,0,-1,-1,-1,-1,-1,-1,-1},
+    {5,11,7,5,10,11,1,9,0,-1,-1,-1,-1,-1,-1,-1},
+    {10,7,5,10,11,7,9,8,1,8,3,1,-1,-1,-1,-1},
+    {11,1,2,11,7,1,7,5,1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,1,2,7,1,7,5,7,2,11,-1,-1,-1,-1},
+    {9,7,5,9,2,7,9,0,2,2,11,7,-1,-1,-1,-1},
+    {7,5,2,7,2,11,5,9,2,3,2,8,9,8,2,-1},
+    {2,5,10,2,3,5,3,7,5,-1,-1,-1,-1,-1,-1,-1},
+    {8,2,0,8,5,2,8,7,5,10,2,5,-1,-1,-1,-1},
+    {9,0,1,5,10,3,5,3,7,3,10,2,-1,-1,-1,-1},
+    {9,8,2,9,2,1,8,7,2,10,2,5,7,5,2,-1},
+    {1,3,5,3,7,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,7,0,7,1,1,7,5,-1,-1,-1,-1,-1,-1,-1},
+    {9,0,3,9,3,5,5,3,7,-1,-1,-1,-1,-1,-1,-1},
+    {9,8,7,5,9,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {5,8,4,5,10,8,10,11,8,-1,-1,-1,-1,-1,-1,-1},
+    {5,0,4,5,11,0,5,10,11,11,3,0,-1,-1,-1,-1},
+    {0,1,9,8,4,10,8,10,11,10,4,5,-1,-1,-1,-1},
+    {10,11,4,10,4,5,11,3,4,9,4,1,3,1,4,-1},
+    {2,5,1,2,8,5,2,11,8,4,5,8,-1,-1,-1,-1},
+    {0,4,11,0,11,3,4,5,11,2,11,1,5,1,11,-1},
+    {0,2,5,0,5,9,2,11,5,4,5,8,11,8,5,-1},
+    {9,4,5,2,11,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {2,5,10,3,5,2,3,4,5,3,8,4,-1,-1,-1,-1},
+    {5,10,2,5,2,4,4,2,0,-1,-1,-1,-1,-1,-1,-1},
+    {3,10,2,3,5,10,3,8,5,4,5,8,0,1,9,-1},
+    {5,10,2,5,2,4,1,9,2,9,4,2,-1,-1,-1,-1},
+    {8,4,5,8,5,3,3,5,1,-1,-1,-1,-1,-1,-1,-1},
+    {0,4,5,1,0,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {8,4,5,8,5,3,9,0,5,0,3,5,-1,-1,-1,-1},
+    {9,4,5,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,11,7,4,9,11,9,10,11,-1,-1,-1,-1,-1,-1,-1},
+    {0,8,3,4,9,7,9,11,7,9,10,11,-1,-1,-1,-1},
+    {1,10,11,1,11,4,1,4,0,7,4,11,-1,-1,-1,-1},
+    {3,1,4,3,4,8,1,10,4,7,4,11,10,11,4,-1},
+    {4,11,7,9,11,4,9,2,11,9,1,2,-1,-1,-1,-1},
+    {9,7,4,9,11,7,9,1,11,2,11,1,0,8,3,-1},
+    {11,7,4,11,4,2,2,4,0,-1,-1,-1,-1,-1,-1,-1},
+    {11,7,4,11,4,2,8,3,4,3,2,4,-1,-1,-1,-1},
+    {2,9,10,2,7,9,2,3,7,7,4,9,-1,-1,-1,-1},
+    {9,10,7,9,7,4,10,2,7,8,7,0,2,0,7,-1},
+    {3,7,10,3,10,2,7,4,10,1,10,0,4,0,10,-1},
+    {1,10,2,8,7,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,9,1,4,1,7,7,1,3,-1,-1,-1,-1,-1,-1,-1},
+    {4,9,1,4,1,7,0,8,1,8,7,1,-1,-1,-1,-1},
+    {4,0,3,7,4,3,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {4,8,7,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {9,10,8,10,11,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,0,9,3,9,11,11,9,10,-1,-1,-1,-1,-1,-1,-1},
+    {0,1,10,0,10,8,8,10,11,-1,-1,-1,-1,-1,-1,-1},
+    {3,1,10,11,3,10,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,2,11,1,11,9,9,11,8,-1,-1,-1,-1,-1,-1,-1},
+    {3,0,9,3,9,11,1,2,9,2,11,9,-1,-1,-1,-1},
+    {0,2,11,8,0,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {3,2,11,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {2,3,8,2,8,10,10,8,9,-1,-1,-1,-1,-1,-1,-1},
+    {9,10,2,0,9,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {2,3,8,2,8,10,0,1,8,1,10,8,-1,-1,-1,-1},
+    {1,10,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,3,8,9,1,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,9,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {0,3,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}
+};
 
 void separableGaussian(const std::vector<float>& src, std::vector<float>& tmp, std::vector<float>& dst,
     int padW, int outMinX, int outMaxX, int outMinZ, int outMaxZ, int radius, float sigma) {
@@ -985,27 +782,6 @@ void separableGaussian(const std::vector<float>& src, std::vector<float>& tmp, s
                 acc += tmp[static_cast<size_t>((z + dz) * padW + x)] * kernel[dz + radius];
             }
             dst[static_cast<size_t>(row + x)] = acc;
-        }
-    }
-}
-
-void separableBinomial121(std::vector<float>& grid, std::vector<float>& tmp, int w, int d, int margin) {
-    for (int z = margin - 1; z <= d - margin; ++z) {
-        const int row = z * w;
-        for (int x = margin; x <= w - 1 - margin; ++x) {
-            tmp[static_cast<size_t>(row + x)] =
-                0.25f * grid[static_cast<size_t>(row + x - 1)] +
-                0.50f * grid[static_cast<size_t>(row + x)] +
-                0.25f * grid[static_cast<size_t>(row + x + 1)];
-        }
-    }
-    for (int z = margin; z <= d - 1 - margin; ++z) {
-        const int row = z * w;
-        for (int x = margin; x <= w - 1 - margin; ++x) {
-            grid[static_cast<size_t>(row + x)] =
-                0.25f * tmp[static_cast<size_t>((z - 1) * w + x)] +
-                0.50f * tmp[static_cast<size_t>(row + x)] +
-                0.25f * tmp[static_cast<size_t>((z + 1) * w + x)];
         }
     }
 }
@@ -1570,24 +1346,8 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
     const int64_t baseGx = static_cast<int64_t>(gridX) * static_cast<int64_t>(m_width - 1);
     const int64_t baseGz = static_cast<int64_t>(gridZ) * static_cast<int64_t>(m_depth - 1);
     const bool cavesOn = (dimension && dimension->cavesEnabled);
-    const int cavePad = cavesOn ? (kCaveBlurPasses + 1) : 1;
 
-    CaveSeeds seeds;
-    std::vector<CaveEntrance> entrances;
-    if (cavesOn) {
-        seeds = makeCaveSeeds(seed);
-        const int entFootprint = cavePad + kEntranceBlurRadius;
-        const double qMinX = static_cast<double>(baseGx - entFootprint) * static_cast<double>(m_gridSpacing);
-        const double qMinZ = static_cast<double>(baseGz - entFootprint) * static_cast<double>(m_gridSpacing);
-        const double qMaxX = static_cast<double>(baseGx + (m_width - 1) + entFootprint) * static_cast<double>(m_gridSpacing);
-        const double qMaxZ = static_cast<double>(baseGz + (m_depth - 1) + entFootprint) * static_cast<double>(m_gridSpacing);
-        collectEntrances(qMinX, qMinZ, qMaxX, qMaxZ, seeds,
-            [this](float wx, float wz) { return sampleUnblurredSurfaceHeight(wx, wz); },
-            entrances);
-    }
-
-    const bool hasEntrances = !entrances.empty();
-    const int surfValidPad = hasEntrances ? (cavePad + kEntranceBlurRadius) : cavePad;
+    const int surfValidPad = 1;
     const int halo = surfValidPad + kSurfBlurRadius;
     const int padW = m_width + halo * 2;
     const int padD = m_depth + halo * 2;
@@ -1687,54 +1447,18 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
     separableGaussian(rawSurf, blurTmp, surfPad, padW, svMinX, svMaxX, svMinZ, svMaxZ,
         kSurfBlurRadius, static_cast<float>(kSurfBlurRadius) * 0.5f);
 
-    const size_t vertCount = static_cast<size_t>(m_width) * static_cast<size_t>(m_depth);
-    std::vector<float> pendingEntranceBlend;
-    bool anyEntranceBlend = false;
-
-    if (hasEntrances) {
-        std::vector<float> smoothMask(padCount, 0.0f);
-        pendingEntranceBlend.assign(vertCount, 0.0f);
-
-        for (int pz = svMinZ; pz <= svMaxZ; ++pz) {
-            const int lz = pz - halo;
-            const float worldZ = static_cast<float>(baseGz + lz) * m_gridSpacing;
-            const size_t row = static_cast<size_t>(pz * padW);
-            for (int px = svMinX; px <= svMaxX; ++px) {
-                const int lx = px - halo;
-                const float worldX = static_cast<float>(baseGx + lx) * m_gridSpacing;
-                const size_t pIdx = row + static_cast<size_t>(px);
-                float sm = 0.0f;
-                float mb = 0.0f;
-                applyEntranceSurfaceSculpt(worldX, worldZ, entrances, surfPad[pIdx], sm, mb);
-                smoothMask[pIdx] = sm;
-                if (lx >= 0 && lx < m_width && lz >= 0 && lz < m_depth && mb > 0.0f) {
-                    pendingEntranceBlend[static_cast<size_t>(lz * m_width + lx)] = mb;
-                    anyEntranceBlend = true;
-                }
-            }
-        }
-
-        // Extra localized Gaussian smoothing softens terrain slopes right around cave entrances.
-        std::vector<float> entBlur(padCount, 0.0f);
-        const int cvMinX = halo - cavePad;
-        const int cvMaxX = halo + (m_width - 1) + cavePad;
-        const int cvMinZ = halo - cavePad;
-        const int cvMaxZ = halo + (m_depth - 1) + cavePad;
-        separableGaussian(surfPad, blurTmp, entBlur, padW, cvMinX, cvMaxX, cvMinZ, cvMaxZ,
-            kEntranceBlurRadius, 4.2f);
-        for (int pz = cvMinZ; pz <= cvMaxZ; ++pz) {
-            const size_t row = static_cast<size_t>(pz * padW);
-            for (int px = cvMinX; px <= cvMaxX; ++px) {
-                const size_t pIdx = row + static_cast<size_t>(px);
-                const float w = smoothMask[pIdx];
-                if (w > 0.0f) {
-                    surfPad[pIdx] = surfPad[pIdx] + (entBlur[pIdx] - surfPad[pIdx]) * w;
-                }
-            }
+    // Store compact (m_width + 2) x (m_depth + 2) surface grid covering [-1..m_width] x [-1..m_depth].
+    const int spW = m_width + 2;
+    const int spD = m_depth + 2;
+    m_surfPadded.resize(static_cast<size_t>(spW) * static_cast<size_t>(spD));
+    for (int sz = 0; sz < spD; ++sz) {
+        const int pz = (sz - 1) + halo;
+        for (int sx = 0; sx < spW; ++sx) {
+            const int px = (sx - 1) + halo;
+            m_surfPadded[static_cast<size_t>(sz * spW + sx)] = surfPad[static_cast<size_t>(pz * padW + px)];
         }
     }
 
-    // Copy final surface heights and compute seamless central-difference normals from the padded halo.
     const float twoStep = 2.0f * m_gridSpacing;
     for (int z = 0; z < m_depth; ++z) {
         const int pz = z + halo;
@@ -1755,291 +1479,66 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
 
     clearCaves();
     if (cavesOn) {
-        const int cW = m_width + cavePad * 2;
-        const int cD = m_depth + cavePad * 2;
-        const size_t cCount = static_cast<size_t>(cW) * static_cast<size_t>(cD);
+        const uint64_t seedBase = makeCaveSeedBase(seed);
+        const double cMinX = static_cast<double>(m_originX);
+        const double cMinZ = static_cast<double>(m_originZ);
+        const double cMaxX = static_cast<double>(m_originX + static_cast<float>(m_width - 1) * m_gridSpacing);
+        const double cMaxZ = static_cast<double>(m_originZ + static_cast<float>(m_depth - 1) * m_gridSpacing);
 
-        std::vector<CaveChamber> chambers;
-        const double cqMinX = static_cast<double>(baseGx - cavePad) * static_cast<double>(m_gridSpacing);
-        const double cqMinZ = static_cast<double>(baseGz - cavePad) * static_cast<double>(m_gridSpacing);
-        const double cqMaxX = static_cast<double>(baseGx + (m_width - 1) + cavePad) * static_cast<double>(m_gridSpacing);
-        const double cqMaxZ = static_cast<double>(baseGz + (m_depth - 1) + cavePad) * static_cast<double>(m_gridSpacing);
-        collectChambers(cqMinX, cqMinZ, cqMaxX, cqMaxZ, seeds, chambers);
+        collectCaveCapsules(cMinX, cMinZ, cMaxX, cMaxZ, seedBase,
+            [this](float wx, float wz) { return sampleUnblurredSurfaceHeight(wx, wz); },
+            m_caveCapsules, m_caveMinY, m_caveMaxY);
 
-        std::vector<float> floorPad(cCount, 0.0f);
-        std::vector<float> ceilPad(cCount, 0.0f);
-        std::vector<float> mouthRelPad;
-        if (hasEntrances) {
-            mouthRelPad.assign(cCount, 0.0f);
-        }
-        std::vector<float> glowInner(vertCount, 0.0f);
-
-        for (int cz = 0; cz < cD; ++cz) {
-            const int lz = cz - cavePad;
-            const int pz = lz + halo;
-            const float worldZ = static_cast<float>(baseGz + lz) * m_gridSpacing;
-            for (int cx = 0; cx < cW; ++cx) {
-                const int lx = cx - cavePad;
-                const int px = lx + halo;
-                const float worldX = static_cast<float>(baseGx + lx) * m_gridSpacing;
-                const float surfY = surfPad[static_cast<size_t>(pz * padW + px)];
-                const size_t cIdx = static_cast<size_t>(cz * cW + cx);
-                float glow = 0.0f;
-                float mouthRel = 0.0f;
-                evaluateCaveRaw(worldX, worldZ, surfY, chambers, entrances, seeds,
-                    floorPad[cIdx], ceilPad[cIdx], glow, mouthRel);
-                if (hasEntrances) {
-                    mouthRelPad[cIdx] = mouthRel;
-                }
-                if (lx >= 0 && lx < m_width && lz >= 0 && lz < m_depth) {
-                    glowInner[static_cast<size_t>(lz * m_width + lx)] = glow;
-                }
-            }
-        }
-
-        // Smooth tunnel floors and ceilings in world Y; blend with surface-relative smoothing at open mouths
-        // so curved hillsides stay bit-exact flush with the cave floor right at the opening rim.
-        std::vector<float> cTmp(cCount, 0.0f);
-        if (hasEntrances) {
-            std::vector<float> floorRel(cCount, 0.0f);
-            std::vector<float> ceilRel(cCount, 0.0f);
-            for (int cz = 0; cz < cD; ++cz) {
-                const int pz = (cz - cavePad) + halo;
-                for (int cx = 0; cx < cW; ++cx) {
-                    const int px = (cx - cavePad) + halo;
-                    const size_t cIdx = static_cast<size_t>(cz * cW + cx);
-                    const float surfY = surfPad[static_cast<size_t>(pz * padW + px)];
-                    floorRel[cIdx] = floorPad[cIdx] - surfY;
-                    ceilRel[cIdx] = ceilPad[cIdx] - surfY;
-                }
-            }
-            for (int pass = 1; pass <= kCaveBlurPasses; ++pass) {
-                separableBinomial121(floorPad, cTmp, cW, cD, pass);
-                separableBinomial121(ceilPad, cTmp, cW, cD, pass);
-                separableBinomial121(floorRel, cTmp, cW, cD, pass);
-                separableBinomial121(ceilRel, cTmp, cW, cD, pass);
-            }
-            for (int lz = -1; lz <= m_depth; ++lz) {
-                const int cz = lz + cavePad;
-                const int pz = lz + halo;
-                for (int lx = -1; lx <= m_width; ++lx) {
-                    const int cx = lx + cavePad;
-                    const int px = lx + halo;
-                    const size_t cIdx = static_cast<size_t>(cz * cW + cx);
-                    const float w = mouthRelPad[cIdx];
-                    if (w > 0.0f) {
-                        const float surfY = surfPad[static_cast<size_t>(pz * padW + px)];
-                        const float fRel = surfY + floorRel[cIdx];
-                        const float cRel = surfY + ceilRel[cIdx];
-                        floorPad[cIdx] = floorPad[cIdx] + (fRel - floorPad[cIdx]) * w;
-                        ceilPad[cIdx] = ceilPad[cIdx] + (cRel - ceilPad[cIdx]) * w;
-                    }
-                }
-            }
-        }
-        else {
-            for (int pass = 1; pass <= kCaveBlurPasses; ++pass) {
-                separableBinomial121(floorPad, cTmp, cW, cD, pass);
-                separableBinomial121(ceilPad, cTmp, cW, cD, pass);
-            }
-        }
-
-        // Clamp and snap topology consistently over [-1..W] x [-1..D] so normals and borders match seamlessly.
-        bool anyCavity = false;
-        for (int lz = -1; lz <= m_depth; ++lz) {
-            const int cz = lz + cavePad;
-            const int pz = lz + halo;
-            for (int lx = -1; lx <= m_width; ++lx) {
-                const int cx = lx + cavePad;
-                const int px = lx + halo;
-                const float surfY = surfPad[static_cast<size_t>(pz * padW + px)];
-                const size_t cIdx = static_cast<size_t>(cz * cW + cx);
-
-                float fY = std::max(floorPad[cIdx], kCaveBedrockY);
-                float cY = std::min(ceilPad[cIdx], surfY);
-                fY = std::min(fY, cY);
-
-                const bool wasSolid = (cY - fY) <= kCaveCavityEps;
-                if ((surfY - cY) <= kCaveOpenEps) {
-                    cY = surfY;
-                }
-                if (wasSolid || (cY - fY) <= kCaveCavityEps) {
-                    if (hasEntrances && mouthRelPad[cIdx] > 0.25f) {
-                        cY = surfY;
-                    }
-                    fY = cY;
-                }
-                else if (lx >= 0 && lx < m_width && lz >= 0 && lz < m_depth) {
-                    anyCavity = true;
-                }
-
-                floorPad[cIdx] = fY;
-                ceilPad[cIdx] = cY;
-            }
-        }
-
-        if (anyCavity) {
+        if (!m_caveCapsules.empty()) {
             m_hasCaves = true;
-            m_caveFloor.resize(vertCount);
-            m_caveCeil.resize(vertCount);
-            m_caveFloorNormals.resize(vertCount);
-            m_caveCeilNormals.resize(vertCount);
-            m_caveSkyVis.resize(vertCount);
+            const size_t vertCount = static_cast<size_t>(m_width) * static_cast<size_t>(m_depth);
+            m_surfOpenCorner.assign(vertCount, 0u);
+            m_caveEntranceBlend.assign(vertCount, 0.0f);
+            bool anyBlend = false;
+
+            std::vector<const CaveCapsule*> topPits;
+            for (const auto& cap : m_caveCapsules) {
+                if (cap.isPit && std::abs(cap.a.x - cap.b.x) < 0.05f && std::abs(cap.a.z - cap.b.z) < 0.05f) {
+                    topPits.push_back(&cap);
+                }
+            }
 
             for (int z = 0; z < m_depth; ++z) {
-                const int cz = z + cavePad;
-                const int pz = z + halo;
+                const float wz = m_originZ + static_cast<float>(z) * m_gridSpacing;
                 for (int x = 0; x < m_width; ++x) {
-                    const int cx = x + cavePad;
-                    const int px = x + halo;
+                    const float wx = m_originX + static_cast<float>(x) * m_gridSpacing;
                     const size_t idx = static_cast<size_t>(z * m_width + x);
-                    const size_t cIdx = static_cast<size_t>(cz * cW + cx);
                     const float surfY = m_heights[idx];
-                    const float fY = floorPad[cIdx];
-                    const float cY = ceilPad[cIdx];
-                    const float roofThickness = std::max(surfY - cY, 0.0f);
-                    const float depth = std::max(surfY - fY, 0.0f);
-                    const float cavHeight = std::max(cY - fY, 0.0f);
-                    const bool isOpen = roofThickness <= kCaveOpenEps;
 
-                    m_caveFloor[idx] = fY;
-                    m_caveCeil[idx] = cY;
-
-                    if (isOpen) {
-                        m_caveSkyVis[idx] = 1.0f;
-                        if (depth > 0.0f) {
-                            const float depthRock = smoothstep(0.0f, 1.15f, depth);
-                            if (depthRock > 0.0f) {
-                                if (pendingEntranceBlend.empty()) pendingEntranceBlend.assign(vertCount, 0.0f);
-                                pendingEntranceBlend[idx] = std::max(pendingEntranceBlend[idx], depthRock);
-                                anyEntranceBlend = true;
-                            }
-                        }
-                    }
-                    else {
-                        const float depthFade = 1.0f - smoothstep(0.0f, 7.0f, roofThickness);
-                        m_caveSkyVis[idx] = std::clamp(std::max(depthFade, glowInner[idx]), 0.06f, 1.0f);
-                        if (cavHeight > kCaveCavityEps && roofThickness < 2.4f) {
-                            const float browRock = 1.0f - smoothstep(0.6f, 2.4f, roofThickness);
-                            if (pendingEntranceBlend.empty()) pendingEntranceBlend.assign(vertCount, 0.0f);
-                            pendingEntranceBlend[idx] = std::max(pendingEntranceBlend[idx], browRock);
-                            anyEntranceBlend = true;
-                        }
+                    const float dCave = evalCapsulesAirSdf(Vector3(wx, surfY, wz), m_caveCapsules, surfY, false);
+                    if (dCave < 0.0f) {
+                        m_surfOpenCorner[idx] = 1u;
                     }
 
-                    const Vector3 surfNorm = m_normals[idx];
-
-                    const float fL = floorPad[static_cast<size_t>(cz * cW + (cx - 1))];
-                    const float fR = floorPad[static_cast<size_t>(cz * cW + (cx + 1))];
-                    const float fD = floorPad[static_cast<size_t>((cz - 1) * cW + cx)];
-                    const float fU = floorPad[static_cast<size_t>((cz + 1) * cW + cx)];
-                    Vector3 fNorm(fL - fR, twoStep, fD - fU);
-                    const float fLen = fNorm.length();
-                    fNorm = (fLen > 1e-6f) ? (fNorm * (1.0f / fLen)) : Vector3(0.0f, 1.0f, 0.0f);
-
-                    // Match the surface normal identically at the open-mouth rim and fade smoothly into the cave floor normal.
-                    if (isOpen) {
-                        if (depth <= kCaveCavityEps) {
-                            fNorm = surfNorm;
-                        }
-                        else {
-                            const float nt = smoothstep(0.0f, 2.2f, depth);
-                            Vector3 bf = surfNorm * (1.0f - nt) + fNorm * nt;
-                            const float bfLen = bf.length();
-                            if (bfLen > 1e-6f) fNorm = bf * (1.0f / bfLen);
-                        }
+                    float rimMask = 0.0f;
+                    for (const CaveCapsule* pit : topPits) {
+                        const float dx = wx - pit->a.x;
+                        const float dz = wz - pit->a.z;
+                        const float dist = std::sqrt(dx * dx + dz * dz);
+                        if (dist > pit->ra + 7.5f) continue;
+                        if (surfY < pit->b.y - 1.5f || surfY > pit->a.y + 1.5f) continue;
+                        const float ang = std::atan2(dz, dx);
+                        const float jitter = std::sin(ang * 3.0f + pit->a.x * 0.1f) * 0.75f
+                            + std::cos(ang * 5.0f - pit->a.z * 0.1f) * 0.45f;
+                        const float m = 1.0f - smoothstep(pit->ra + 0.5f, pit->ra + 5.8f + jitter, dist);
+                        rimMask = std::max(rimMask, m);
                     }
-                    const float cL = ceilPad[static_cast<size_t>(cz * cW + (cx - 1))];
-                    const float cR = ceilPad[static_cast<size_t>(cz * cW + (cx + 1))];
-                    const float cD = ceilPad[static_cast<size_t>((cz - 1) * cW + cx)];
-                    const float cU = ceilPad[static_cast<size_t>((cz + 1) * cW + cx)];
-                    Vector3 cNorm(cR - cL, -twoStep, cU - cD);
-                    const float cLen = cNorm.length();
-                    cNorm = (cLen > 1e-6f) ? (cNorm * (1.0f / cLen)) : Vector3(0.0f, -1.0f, 0.0f);
-
-                    // Wrap floor and ceiling normals smoothly into a shared inward horizontal wall normal
-                    // as cavity height tapers to zero so side walls look rounded instead of pinched.
-                    if (!isOpen) {
-                        const float wallFade = 1.0f - smoothstep(0.0f, 4.4f, cavHeight);
-                        const float underGate = smoothstep(0.30f, 1.35f, roofThickness);
-                        const float wrapWeight = wallFade * underGate;
-                        if (wrapWeight > 0.001f) {
-                            auto sampleCh = [&](int dx, int dz) -> float {
-                                const size_t ni = static_cast<size_t>((cz + dz) * cW + (cx + dx));
-                                return std::max(ceilPad[ni] - floorPad[ni], 0.0f);
-                            };
-                            const float hTL = sampleCh(-1, -1);
-                            const float hT  = sampleCh(0, -1);
-                            const float hTR = sampleCh(1, -1);
-                            const float hL  = sampleCh(-1, 0);
-                            const float hR  = sampleCh(1, 0);
-                            const float hBL = sampleCh(-1, 1);
-                            const float hB  = sampleCh(0, 1);
-                            const float hBR = sampleCh(1, 1);
-                            // Positive gradient points from solid rock toward cave interior (inward normal).
-                            const float gx = 0.5f * (hTR - hTL) + (hR - hL) + 0.5f * (hBR - hBL);
-                            const float gz = 0.5f * (hBL - hTL) + (hB - hT) + 0.5f * (hBR - hTR);
-                            const float gLen = std::sqrt(gx * gx + gz * gz);
-                            if (gLen > 0.01f) {
-                                const Vector3 wallIn(gx / gLen, 0.0f, gz / gLen);
-                                const float w = wrapWeight * smoothstep(0.01f, 0.30f, gLen);
-                                Vector3 bf = fNorm * (1.0f - w) + wallIn * w;
-                                const float bfLen = bf.length();
-                                if (bfLen > 1e-6f) fNorm = bf * (1.0f / bfLen);
-                                Vector3 bc = cNorm * (1.0f - w) + wallIn * w;
-                                const float bcLen = bc.length();
-                                if (bcLen > 1e-6f) cNorm = bc * (1.0f / bcLen);
-                            }
-                        }
+                    if (rimMask > 0.001f) {
+                        m_caveEntranceBlend[idx] = rimMask;
+                        anyBlend = true;
                     }
-                    m_caveFloorNormals[idx] = fNorm;
-
-                    // Softly round ceiling lip normals outward; keep top surface normal gentle so no crest forms.
-                    if (roofThickness < 2.2f && cavHeight > 0.15f) {
-                        auto sampleRt = [&](int dx, int dz) -> float {
-                            const float s = surfPad[static_cast<size_t>((pz + dz) * padW + (px + dx))];
-                            const float c = ceilPad[static_cast<size_t>((cz + dz) * cW + (cx + dx))];
-                            return std::max(s - c, 0.0f);
-                        };
-                        const float rtTL = sampleRt(-1, -1);
-                        const float rtT = sampleRt(0, -1);
-                        const float rtTR = sampleRt(1, -1);
-                        const float rtL = sampleRt(-1, 0);
-                        const float rtR = sampleRt(1, 0);
-                        const float rtBL = sampleRt(-1, 1);
-                        const float rtB = sampleRt(0, 1);
-                        const float rtBR = sampleRt(1, 1);
-                        const float gradX = 0.5f * (rtTL - rtTR) + (rtL - rtR) + 0.5f * (rtBL - rtBR);
-                        const float gradZ = 0.5f * (rtTL - rtBL) + (rtT - rtB) + 0.5f * (rtTR - rtBR);
-                        const float gradLen = std::sqrt(gradX * gradX + gradZ * gradZ);
-                        if (gradLen > 0.001f) {
-                            const Vector3 lipOut(gradX / gradLen, 0.0f, gradZ / gradLen);
-                            const float gradGate = isOpen
-                                ? smoothstep(0.001f, 0.012f, gradLen)
-                                : smoothstep(0.008f, 0.12f, gradLen);
-                            const float lipStrength = gradGate * smoothstep(0.15f, 1.35f, cavHeight);
-                            const float ceilT = (1.0f - smoothstep(0.0f, 2.2f, roofThickness)) * lipStrength;
-                            if (ceilT > 0.0f) {
-                                Vector3 bc = cNorm * (1.0f - ceilT) + lipOut * ceilT;
-                                const float bcLen = bc.length();
-                                if (bcLen > 1e-6f) cNorm = bc * (1.0f / bcLen);
-                            }
-                            const float surfT = (1.0f - smoothstep(0.0f, 0.95f, roofThickness)) * lipStrength * 0.38f;
-                            if (surfT > 0.0f) {
-                                Vector3 bs = surfNorm * (1.0f - surfT) + lipOut * surfT;
-                                const float bsLen = bs.length();
-                                if (bsLen > 1e-6f) m_normals[idx] = bs * (1.0f / bsLen);
-                            }
-                        }
-                    }
-                    m_caveCeilNormals[idx] = cNorm;
                 }
             }
-        }
-    }
 
-    if (anyEntranceBlend) {
-        m_caveEntranceBlend = std::move(pendingEntranceBlend);
+            if (!anyBlend) {
+                m_caveEntranceBlend.clear();
+            }
+        }
     }
 
     computeBounds();
@@ -2051,12 +1550,11 @@ void Terrain::generateWithBiome(std::shared_ptr<Biome> biome, int seed) {
 
 void Terrain::clearCaves() {
     m_hasCaves = false;
-    m_caveFloor.clear();
-    m_caveCeil.clear();
-    m_caveFloorNormals.clear();
-    m_caveCeilNormals.clear();
-    m_caveSkyVis.clear();
+    m_caveCapsules.clear();
+    m_surfOpenCorner.clear();
     m_caveEntranceBlend.clear();
+    m_caveMinY = 0.0f;
+    m_caveMaxY = 0.0f;
 }
 
 float Terrain::sampleUnblurredSurfaceHeight(float worldX, float worldZ) const {
@@ -2243,12 +1741,11 @@ void Terrain::computeBounds() {
             maxBound.x = std::max(maxBound.x, wx);
             maxBound.y = std::max(maxBound.y, wy);
             maxBound.z = std::max(maxBound.z, wz);
-
-            if (m_hasCaves && idx < m_caveFloor.size() && idx < m_caveCeil.size() &&
-                (m_caveCeil[idx] - m_caveFloor[idx]) > kCaveCavityEps) {
-                minBound.y = std::min(minBound.y, m_caveFloor[idx]);
-            }
         }
+    }
+    if (m_hasCaves && !m_caveCapsules.empty()) {
+        minBound.y = std::min(minBound.y, m_caveMinY - 2.0f);
+        maxBound.y = std::max(maxBound.y, m_caveMaxY + 2.0f);
     }
 }
 
@@ -2304,12 +1801,7 @@ void Terrain::buildBuffers() {
 
     const size_t cellCount = static_cast<size_t>(m_width - 1) * static_cast<size_t>(m_depth - 1);
     const size_t vertCount = static_cast<size_t>(m_width) * static_cast<size_t>(m_depth);
-    const bool useCaves = m_hasCaves
-        && m_caveFloor.size() == vertCount
-        && m_caveCeil.size() == vertCount
-        && m_caveFloorNormals.size() == vertCount
-        && m_caveCeilNormals.size() == vertCount
-        && m_caveSkyVis.size() == vertCount;
+    const bool useCaves = m_hasCaves && !m_caveCapsules.empty() && m_surfOpenCorner.size() == vertCount;
 
     int rockMat = 0;
     int groundMat = 0;
@@ -2320,9 +1812,6 @@ void Terrain::buildBuffers() {
     std::vector<Vertex> vertices;
     vertices.reserve(cellCount * 6u);
     std::vector<Vertex> caveVertices;
-    if (useCaves) {
-        caveVertices.reserve(cellCount * 4u);
-    }
 
     const float invW = 1.0f / static_cast<float>(m_width - 1);
     const float invD = 1.0f / static_cast<float>(m_depth - 1);
@@ -2342,48 +1831,6 @@ void Terrain::buildBuffers() {
         v.material2 = m_materialWeights[idx].matBR;
         v.material3 = m_materialWeights[idx].matTL;
         v.skyVisibility = 1.0f;
-        return v;
-    };
-
-    auto makeCaveVertex = [&](int gx, int gz, bool isCeiling) -> Vertex {
-        const size_t idx = static_cast<size_t>(gz * m_width + gx);
-        const Vector3& n = isCeiling ? m_caveCeilNormals[idx] : m_caveFloorNormals[idx];
-        const float surfY = m_heights[idx];
-        const float roofThickness = std::max(surfY - m_caveCeil[idx], 0.0f);
-        const float depth = std::max(surfY - m_caveFloor[idx], 0.0f);
-        const bool isOpen = roofThickness <= kCaveOpenEps;
-
-        Vertex v;
-        v.px = m_originX + static_cast<float>(gx) * m_gridSpacing;
-        v.py = isCeiling ? m_caveCeil[idx] : m_caveFloor[idx];
-        v.pz = m_originZ + static_cast<float>(gz) * m_gridSpacing;
-        v.nx = n.x;
-        v.ny = n.y;
-        v.nz = n.z;
-        v.tu = static_cast<float>(gx) * invW * TEXTURE_SIZE;
-        v.tv = static_cast<float>(gz) * invD * TEXTURE_SIZE;
-
-        if (isOpen && depth <= 1.25f) {
-            v.material1 = m_materialWeights[idx].matBL;
-            v.material2 = m_materialWeights[idx].matBR;
-            v.material3 = m_materialWeights[idx].matTL;
-        }
-        else {
-            int m1 = rockMat;
-            int m2 = groundMat;
-            const float depthGround = smoothstep(1.25f, 4.25f, depth);
-            float blend = isCeiling ? 0.0f : (smoothstep(0.80f, 0.96f, n.y) * 0.42f * depthGround);
-            if (m1 > m2) {
-                std::swap(m1, m2);
-                blend = 1.0f - blend;
-            }
-            v.material1 = static_cast<float>(m1);
-            v.material2 = static_cast<float>(m2);
-            v.material3 = blend;
-        }
-
-        const float ceilShade = isCeiling ? (1.0f - 0.20f * smoothstep(0.0f, 3.2f, roofThickness)) : 1.0f;
-        v.skyVisibility = m_caveSkyVis[idx] * ceilShade;
         return v;
     };
 
@@ -2459,37 +1906,10 @@ void Terrain::buildBuffers() {
         dst.push_back(vc);
     };
 
-    auto emitTriangle = [&](int ax, int az, int bx, int bz, int cx, int cz) {
-        if (!useCaves) {
-            pushSmoothTriangleTo(vertices, makeSurfaceVertex(ax, az), makeSurfaceVertex(bx, bz), makeSurfaceVertex(cx, cz));
-            return;
-        }
-
-        const size_t ia = static_cast<size_t>(az * m_width + ax);
-        const size_t ib = static_cast<size_t>(bz * m_width + bx);
-        const size_t ic = static_cast<size_t>(cz * m_width + cx);
-
-        const bool cavA = (m_caveCeil[ia] - m_caveFloor[ia]) > kCaveCavityEps;
-        const bool cavB = (m_caveCeil[ib] - m_caveFloor[ib]) > kCaveCavityEps;
-        const bool cavC = (m_caveCeil[ic] - m_caveFloor[ic]) > kCaveCavityEps;
-        const bool anyCav = cavA || cavB || cavC;
-
-        const bool openA = (m_heights[ia] - m_caveCeil[ia]) <= kCaveOpenEps;
-        const bool openB = (m_heights[ib] - m_caveCeil[ib]) <= kCaveOpenEps;
-        const bool openC = (m_heights[ic] - m_caveCeil[ic]) <= kCaveOpenEps;
-        const bool allOpen = openA && openB && openC;
-
-        if (!(anyCav && allOpen)) {
-            pushSmoothTriangleTo(vertices, makeSurfaceVertex(ax, az), makeSurfaceVertex(bx, bz), makeSurfaceVertex(cx, cz));
-        }
-
-        if (anyCav) {
-            if (!allOpen) {
-                pushSmoothTriangleTo(caveVertices, makeCaveVertex(ax, az, true), makeCaveVertex(cx, cz, true), makeCaveVertex(bx, bz, true));
-            }
-            pushSmoothTriangleTo(caveVertices, makeCaveVertex(ax, az, false), makeCaveVertex(bx, bz, false), makeCaveVertex(cx, cz, false));
-        }
-    };
+    std::vector<uint8_t> skipSurfQuad;
+    if (useCaves) {
+        skipSurfQuad.assign(cellCount, 0u);
+    }
 
     for (int z = 0; z < m_depth - 1; ++z) {
         for (int x = 0; x < m_width - 1; ++x) {
@@ -2498,46 +1918,206 @@ void Terrain::buildBuffers() {
             const size_t i01 = static_cast<size_t>((z + 1) * m_width + x);
             const size_t i11 = static_cast<size_t>((z + 1) * m_width + (x + 1));
 
-            float diffMain = std::abs(m_heights[i00] - m_heights[i11]);
-            float diffAlt = std::abs(m_heights[i10] - m_heights[i01]);
-            bool useMain = (diffMain + 1e-4f < diffAlt);
             if (useCaves) {
-                const bool anyCellCav =
-                    (m_caveCeil[i00] - m_caveFloor[i00]) > kCaveCavityEps ||
-                    (m_caveCeil[i10] - m_caveFloor[i10]) > kCaveCavityEps ||
-                    (m_caveCeil[i01] - m_caveFloor[i01]) > kCaveCavityEps ||
-                    (m_caveCeil[i11] - m_caveFloor[i11]) > kCaveCavityEps;
-                if (anyCellCav) {
-                    const bool o00 = (m_heights[i00] - m_caveCeil[i00]) <= kCaveOpenEps;
-                    const bool o10 = (m_heights[i10] - m_caveCeil[i10]) <= kCaveOpenEps;
-                    const bool o01 = (m_heights[i01] - m_caveCeil[i01]) <= kCaveOpenEps;
-                    const bool o11 = (m_heights[i11] - m_caveCeil[i11]) <= kCaveOpenEps;
-                    const int openCount = (o00 ? 1 : 0) + (o10 ? 1 : 0) + (o01 ? 1 : 0) + (o11 ? 1 : 0);
-                    if (openCount == 1 || openCount == 3) {
-                        // Align the quad split with the open/roofed contour so diagonal arch lips stay smooth.
-                        const bool loneState = (openCount == 1);
-                        useMain = !((o00 == loneState) || (o11 == loneState));
-                    }
-                    else if (openCount == 2 && o00 == o11 && o10 == o01) {
-                        useMain = o00;
-                    }
-                    else {
-                        diffMain += std::abs(m_caveFloor[i00] - m_caveFloor[i11])
-                            + std::abs(m_caveCeil[i00] - m_caveCeil[i11]);
-                        diffAlt += std::abs(m_caveFloor[i10] - m_caveFloor[i01])
-                            + std::abs(m_caveCeil[i10] - m_caveCeil[i01]);
-                        useMain = (diffMain + 1e-4f < diffAlt);
-                    }
+                if (m_surfOpenCorner[i00] || m_surfOpenCorner[i10] || m_surfOpenCorner[i01] || m_surfOpenCorner[i11]) {
+                    skipSurfQuad[static_cast<size_t>(z * (m_width - 1) + x)] = 1u;
+                    continue;
                 }
             }
 
-            if (useMain) {
-                emitTriangle(x, z, x + 1, z, x + 1, z + 1);
-                emitTriangle(x, z, x + 1, z + 1, x, z + 1);
+            const float diffMain = std::abs(m_heights[i00] - m_heights[i11]);
+            const float diffAlt = std::abs(m_heights[i10] - m_heights[i01]);
+            if (diffMain + 1e-4f < diffAlt) {
+                pushSmoothTriangleTo(vertices, makeSurfaceVertex(x, z), makeSurfaceVertex(x + 1, z), makeSurfaceVertex(x + 1, z + 1));
+                pushSmoothTriangleTo(vertices, makeSurfaceVertex(x, z), makeSurfaceVertex(x + 1, z + 1), makeSurfaceVertex(x, z + 1));
             }
             else {
-                emitTriangle(x, z, x + 1, z, x, z + 1);
-                emitTriangle(x + 1, z, x + 1, z + 1, x, z + 1);
+                pushSmoothTriangleTo(vertices, makeSurfaceVertex(x, z), makeSurfaceVertex(x + 1, z), makeSurfaceVertex(x, z + 1));
+                pushSmoothTriangleTo(vertices, makeSurfaceVertex(x + 1, z), makeSurfaceVertex(x + 1, z + 1), makeSurfaceVertex(x, z + 1));
+            }
+        }
+    }
+
+    if (useCaves) {
+        caveVertices.reserve(cellCount * 8u);
+        std::vector<const CaveCapsule*> pitCaps;
+        for (const auto& cap : m_caveCapsules) {
+            if (cap.isPit) pitCaps.push_back(&cap);
+        }
+        std::vector<CaveCapsule> colCaps;
+        colCaps.reserve(m_caveCapsules.size());
+
+        static constexpr int kEdgeVerts[12][2] = {
+            {0,1},{1,2},{2,3},{3,0},
+            {4,5},{5,6},{6,7},{7,4},
+            {0,4},{1,5},{2,6},{3,7}
+        };
+
+        const float stepXZ = m_gridSpacing;
+        const float stepY = std::max(0.5f, m_gridSpacing);
+        const float invStepXZ = 1.0f / stepXZ;
+        const float gradH = std::clamp(stepXZ * 0.42f, 0.25f, 0.65f);
+
+        auto buildMcVertex = [&](const Vector3& pos) -> Vertex {
+            const float localSurf = sampleSurfPaddedAt(pos.x, pos.z);
+            auto evalSmoothSolid = [&](float qx, float qy, float qz) -> float {
+                const float sY = sampleSurfPaddedAt(qx, qz);
+                const float dSurf = sY - qy;
+                const float dCave = evalCapsulesAirSdf(Vector3(qx, qy, qz), colCaps, sY, true);
+                return smoothMin(dSurf, dCave, 0.40f);
+            };
+            // -grad(solidSdf) points out of solid rock directly into open cave/sky air.
+            const float gx = evalSmoothSolid(pos.x - gradH, pos.y, pos.z) - evalSmoothSolid(pos.x + gradH, pos.y, pos.z);
+            const float gy = evalSmoothSolid(pos.x, pos.y - gradH, pos.z) - evalSmoothSolid(pos.x, pos.y + gradH, pos.z);
+            const float gz = evalSmoothSolid(pos.x, pos.y, pos.z - gradH) - evalSmoothSolid(pos.x, pos.y, pos.z + gradH);
+            Vector3 n(gx, gy, gz);
+            const float nLen = n.length();
+            n = (nLen > 1e-6f) ? (n * (1.0f / nLen)) : Vector3(0.0f, 1.0f, 0.0f);
+
+            const float depth = std::max(localSurf - pos.y, 0.0f);
+
+            Vertex v;
+            v.px = pos.x;
+            v.py = pos.y;
+            v.pz = pos.z;
+            v.nx = n.x;
+            v.ny = n.y;
+            v.nz = n.z;
+            v.tu = (pos.x - m_originX) * invStepXZ * invW * TEXTURE_SIZE;
+            v.tv = (pos.z - m_originZ) * invStepXZ * invD * TEXTURE_SIZE;
+
+            if (depth <= 0.9f && !m_materialWeights.empty()) {
+                const int lx = std::clamp(static_cast<int>(std::round((pos.x - m_originX) * invStepXZ)), 0, m_width - 1);
+                const int lz = std::clamp(static_cast<int>(std::round((pos.z - m_originZ) * invStepXZ)), 0, m_depth - 1);
+                const auto& mw = m_materialWeights[static_cast<size_t>(lz * m_width + lx)];
+                v.material1 = mw.matBL;
+                v.material2 = mw.matBR;
+                v.material3 = mw.matTL;
+            }
+            else {
+                int m1 = rockMat;
+                int m2 = groundMat;
+                const float floorWeight = smoothstep(0.62f, 0.90f, n.y) * smoothstep(0.8f, 3.5f, depth);
+                float blend = floorWeight * 0.45f;
+                if (m1 > m2) {
+                    std::swap(m1, m2);
+                    blend = 1.0f - blend;
+                }
+                v.material1 = static_cast<float>(m1);
+                v.material2 = static_cast<float>(m2);
+                v.material3 = blend;
+            }
+
+            // Daylight floods open circular pit shafts smoothly and attenuates down into underground tunnels.
+            float skyVis = 0.06f;
+            float pitGlow = 0.0f;
+            for (const CaveCapsule* pit : pitCaps) {
+                const float d = evalCapsuleDistance(pos, *pit);
+                if (d < 4.5f) {
+                    const float radial = 1.0f - smoothstep(0.0f, pit->ra + 3.5f, d + pit->ra);
+                    const float shaftFade = 1.0f - smoothstep(1.5f, 24.0f, depth);
+                    pitGlow = std::max(pitGlow, radial * (0.28f + 0.72f * shaftFade));
+                }
+            }
+            const float rimGlow = (1.0f - smoothstep(0.0f, 3.5f, depth));
+            skyVis = std::clamp(std::max(rimGlow, pitGlow), 0.06f, 1.0f);
+            v.skyVisibility = skyVis;
+            return v;
+        };
+
+        for (int iz = 0; iz < m_depth - 1; ++iz) {
+            const float z0 = m_originZ + static_cast<float>(iz) * stepXZ;
+            const float z1 = z0 + stepXZ;
+            for (int ix = 0; ix < m_width - 1; ++ix) {
+                const float x0 = m_originX + static_cast<float>(ix) * stepXZ;
+                const float x1 = x0 + stepXZ;
+                const bool skippedSurf = (skipSurfQuad[static_cast<size_t>(iz * (m_width - 1) + ix)] != 0u);
+
+                colCaps.clear();
+                float colMinY = 1e6f;
+                float colMaxY = -1e6f;
+                for (const auto& cap : m_caveCapsules) {
+                    if (cap.maxB.x < x0 - 2.6f || cap.minB.x > x1 + 2.6f ||
+                        cap.maxB.z < z0 - 2.6f || cap.minB.z > z1 + 2.6f) {
+                        continue;
+                    }
+                    colMinY = std::min(colMinY, cap.minB.y - 2.0f);
+                    colMaxY = std::max(colMaxY, cap.maxB.y + 2.0f);
+                    colCaps.push_back(cap);
+                }
+                if (colCaps.empty()) continue;
+
+                const float s00 = m_heights[static_cast<size_t>(iz * m_width + ix)];
+                const float s10 = m_heights[static_cast<size_t>(iz * m_width + (ix + 1))];
+                const float s01 = m_heights[static_cast<size_t>((iz + 1) * m_width + ix)];
+                const float s11 = m_heights[static_cast<size_t>((iz + 1) * m_width + (ix + 1))];
+                const float maxSurfY = std::max(std::max(s00, s10), std::max(s01, s11));
+
+                const int minIy = static_cast<int>(std::floor(colMinY / stepY));
+                const int maxIy = static_cast<int>(std::ceil(std::min(colMaxY, maxSurfY + 2.0f) / stepY));
+
+                for (int iy = minIy; iy < maxIy; ++iy) {
+                    const float y0 = static_cast<float>(iy) * stepY;
+                    const float y1 = y0 + stepY;
+
+                    const Vector3 p[8] = {
+                        Vector3(x0, y0, z0), Vector3(x1, y0, z0), Vector3(x1, y0, z1), Vector3(x0, y0, z1),
+                        Vector3(x0, y1, z0), Vector3(x1, y1, z0), Vector3(x1, y1, z1), Vector3(x0, y1, z1)
+                    };
+                    const float cSurf[8] = { s00, s10, s11, s01, s00, s10, s11, s01 };
+
+                    float dc[8];
+                    float val[8];
+                    int cubeIndex = 0;
+                    float minDc = 1e6f;
+                    for (int ci = 0; ci < 8; ++ci) {
+                        dc[ci] = evalCapsulesAirSdf(p[ci], colCaps, cSurf[ci], true);
+                        minDc = std::min(minDc, dc[ci]);
+                        val[ci] = combineSolidSdfExact(cSurf[ci] - p[ci].y, dc[ci]);
+                        if (val[ci] > 0.0f) {
+                            cubeIndex |= (1 << ci);
+                        }
+                    }
+
+                    const int edgeMask = kMcEdgeTable[cubeIndex];
+                    if (edgeMask == 0) continue;
+                    // On non-skipped surface quads, ignore pure surface air/ground crossings (already drawn above).
+                    if (!skippedSurf && minDc >= 0.0f) continue;
+
+                    Vector3 edgePts[12];
+                    for (int ei = 0; ei < 12; ++ei) {
+                        if ((edgeMask & (1 << ei)) == 0) continue;
+                        const int a = kEdgeVerts[ei][0];
+                        const int b = kEdgeVerts[ei][1];
+                        const float va = val[a];
+                        const float vb = val[b];
+                        const float denom = vb - va;
+                        const float t = (std::abs(denom) > 1e-6f) ? std::clamp(-va / denom, 0.0f, 1.0f) : 0.5f;
+                        edgePts[ei] = p[a] + (p[b] - p[a]) * t;
+                    }
+
+                    for (int ti = 0; kMcTriTable[cubeIndex][ti] != -1; ti += 3) {
+                        const int e0 = kMcTriTable[cubeIndex][ti];
+                        const int e1 = kMcTriTable[cubeIndex][ti + 1];
+                        const int e2 = kMcTriTable[cubeIndex][ti + 2];
+                        const Vector3& a = edgePts[e0];
+                        const Vector3& b = edgePts[e1];
+                        const Vector3& c = edgePts[e2];
+                        const Vector3 crossCheck = (c - a).cross(b - a);
+                        if (crossCheck.lengthSquared() < 1e-9f) continue;
+
+                        Vertex va = buildMcVertex(a);
+                        Vertex vb = buildMcVertex(b);
+                        Vertex vc = buildMcVertex(c);
+
+                        const Vector3 avgN(va.nx + vb.nx + vc.nx, va.ny + vb.ny + vc.ny, va.nz + vb.nz + vc.nz);
+                        // Enforce consistent GL_CW winding pointing from solid rock into open air.
+                        if (crossCheck.dot(avgN) < 0.0f) {
+                            std::swap(vb, vc);
+                        }
+                        pushSmoothTriangleTo(caveVertices, va, vb, vc);
+                    }
+                }
             }
         }
     }
@@ -2654,100 +2234,205 @@ float Terrain::getWorldHeightAt(float worldX, float worldZ) const {
     return getHeightAt(worldX, worldZ);
 }
 
+float Terrain::sampleSurfPaddedAt(float worldX, float worldZ) const {
+    if (m_surfPadded.empty()) {
+        return getHeightAt(worldX, worldZ);
+    }
+    const int spW = m_width + 2;
+    const int spD = m_depth + 2;
+    const float fx = (worldX - m_originX) / m_gridSpacing + 1.0f;
+    const float fz = (worldZ - m_originZ) / m_gridSpacing + 1.0f;
+    const float cx = std::clamp(fx, 0.0f, static_cast<float>(spW - 1));
+    const float cz = std::clamp(fz, 0.0f, static_cast<float>(spD - 1));
+    const int x0 = std::min(static_cast<int>(std::floor(cx)), spW - 2);
+    const int z0 = std::min(static_cast<int>(std::floor(cz)), spD - 2);
+    const float tx = cx - static_cast<float>(x0);
+    const float tz = cz - static_cast<float>(z0);
+    const float h00 = m_surfPadded[static_cast<size_t>(z0 * spW + x0)];
+    const float h10 = m_surfPadded[static_cast<size_t>(z0 * spW + (x0 + 1))];
+    const float h01 = m_surfPadded[static_cast<size_t>((z0 + 1) * spW + x0)];
+    const float h11 = m_surfPadded[static_cast<size_t>((z0 + 1) * spW + (x0 + 1))];
+    const float h0 = h00 + (h10 - h00) * tx;
+    const float h1 = h01 + (h11 - h01) * tx;
+    return h0 + (h1 - h0) * tz;
+}
+
+bool Terrain::hasNearbyCaveAt(float worldX, float worldZ, float pad) const {
+    if (!m_hasCaves || m_caveCapsules.empty()) return false;
+    for (const auto& cap : m_caveCapsules) {
+        if (worldX >= cap.minB.x - pad && worldX <= cap.maxB.x + pad &&
+            worldZ >= cap.minB.z - pad && worldZ <= cap.maxB.z + pad) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Terrain::sampleTerrainSdf(float worldX, float worldY, float worldZ, float& outSdf, Vector3* outNormalIntoAir) const {
+    if (m_heights.empty()) return false;
+    const float surfY = sampleSurfPaddedAt(worldX, worldZ);
+    const float dSurf = surfY - worldY;
+    if (!m_hasCaves || m_caveCapsules.empty()) {
+        outSdf = dSurf;
+        if (outNormalIntoAir) {
+            const float eps = 0.25f;
+            const float sL = sampleSurfPaddedAt(worldX - eps, worldZ);
+            const float sR = sampleSurfPaddedAt(worldX + eps, worldZ);
+            const float sD = sampleSurfPaddedAt(worldX, worldZ - eps);
+            const float sU = sampleSurfPaddedAt(worldX, worldZ + eps);
+            Vector3 n(sL - sR, 2.0f * eps, sD - sU);
+            const float len = n.length();
+            *outNormalIntoAir = (len > 1e-6f) ? (n * (1.0f / len)) : Vector3(0.0f, 1.0f, 0.0f);
+        }
+        return true;
+    }
+
+    const Vector3 p(worldX, worldY, worldZ);
+    const float dCave = evalCapsulesAirSdf(p, m_caveCapsules, surfY, true);
+    outSdf = combineSolidSdfExact(dSurf, dCave);
+
+    if (outNormalIntoAir) {
+        const float eps = 0.22f;
+        auto evalSmooth = [&](float qx, float qy, float qz) -> float {
+            const float s = sampleSurfPaddedAt(qx, qz);
+            const float dc = evalCapsulesAirSdf(Vector3(qx, qy, qz), m_caveCapsules, s, true);
+            return smoothMin(s - qy, dc, 0.35f);
+        };
+        const float gx = evalSmooth(worldX - eps, worldY, worldZ) - evalSmooth(worldX + eps, worldY, worldZ);
+        const float gy = evalSmooth(worldX, worldY - eps, worldZ) - evalSmooth(worldX, worldY + eps, worldZ);
+        const float gz = evalSmooth(worldX, worldY, worldZ - eps) - evalSmooth(worldX, worldY, worldZ + eps);
+        Vector3 n(gx, gy, gz);
+        const float len = n.length();
+        *outNormalIntoAir = (len > 1e-6f) ? (n * (1.0f / len)) : Vector3(0.0f, 1.0f, 0.0f);
+    }
+    return true;
+}
+
 CaveColumn Terrain::sampleCaveColumn(float worldX, float worldZ) const {
     CaveColumn col;
     if (m_heights.empty() || m_width < 2 || m_depth < 2) {
         return col;
     }
 
-    float localX = worldX - m_originX;
-    float localZ = worldZ - m_originZ;
-    const float maxX = static_cast<float>(m_width - 1) * m_gridSpacing;
-    const float maxZ = static_cast<float>(m_depth - 1) * m_gridSpacing;
-    if (localX < -0.01f || localX > maxX + 0.01f || localZ < -0.01f || localZ > maxZ + 0.01f) {
-        return col;
-    }
-
-    localX = std::clamp(localX, 0.0f, maxX);
-    localZ = std::clamp(localZ, 0.0f, maxZ);
-
-    const float fx = localX / m_gridSpacing;
-    const float fz = localZ / m_gridSpacing;
-    const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, m_width - 1);
-    const int z0 = std::clamp(static_cast<int>(std::floor(fz)), 0, m_depth - 1);
-    const int x1 = std::min(x0 + 1, m_width - 1);
-    const int z1 = std::min(z0 + 1, m_depth - 1);
-    const float tx = fx - static_cast<float>(x0);
-    const float tz = fz - static_cast<float>(z0);
-
-    const size_t i00 = static_cast<size_t>(z0 * m_width + x0);
-    const size_t i10 = static_cast<size_t>(z0 * m_width + x1);
-    const size_t i01 = static_cast<size_t>(z1 * m_width + x0);
-    const size_t i11 = static_cast<size_t>(z1 * m_width + x1);
-
-    auto bilerp = [&](const std::vector<float>& grid) -> float {
-        const float a = grid[i00] + (grid[i10] - grid[i00]) * tx;
-        const float b = grid[i01] + (grid[i11] - grid[i01]) * tx;
-        return a + (b - a) * tz;
-    };
-
+    const float surfY = getHeightAt(worldX, worldZ);
     col.valid = true;
-    col.surfaceY = bilerp(m_heights);
+    col.surfaceY = surfY;
+    col.caveFloor = surfY;
+    col.caveCeil = surfY;
 
-    if (!m_hasCaves || m_caveFloor.size() != m_heights.size() || m_caveCeil.size() != m_heights.size()) {
-        col.hasCave = false;
-        col.isOpen = false;
-        col.caveFloor = col.surfaceY;
-        col.caveCeil = col.surfaceY;
+    if (!m_hasCaves || m_caveCapsules.empty()) {
         return col;
     }
 
-    const float floorY = bilerp(m_caveFloor);
-    const float ceilY = std::min(bilerp(m_caveCeil), col.surfaceY);
-    col.caveFloor = std::min(floorY, ceilY);
-    col.caveCeil = ceilY;
-    const bool nearOpen = (col.surfaceY - col.caveCeil) <= kCaveOpenEps;
-    col.hasCave = (col.caveCeil - col.caveFloor) > (nearOpen ? kCaveCavityEps : 0.10f);
-    col.isOpen = col.hasCave && nearOpen;
+    float minColY = 1e6f;
+    float maxColY = -1e6f;
+    bool hitCol = false;
+    for (const auto& c : m_caveCapsules) {
+        if (worldX >= c.minB.x - 2.0f && worldX <= c.maxB.x + 2.0f &&
+            worldZ >= c.minB.z - 2.0f && worldZ <= c.maxB.z + 2.0f) {
+            minColY = std::min(minColY, c.minB.y - 2.0f);
+            maxColY = std::max(maxColY, c.maxB.y + 2.0f);
+            hitCol = true;
+        }
+    }
+    if (!hitCol) return col;
+
+    const float dSurfCave = evalCapsulesAirSdf(Vector3(worldX, surfY, worldZ), m_caveCapsules, surfY, true);
+    const bool openAtSurf = dSurfCave < 0.0f;
+
+    // Scan downward from min(surfY, maxColY) to find the top-most cavity span along (worldX, worldZ).
+    const float yStart = std::min(surfY + 0.5f, maxColY);
+    const float yEnd = std::max(minColY, kCaveBedrockY);
+    const float scanStep = 0.5f;
+    bool insideAir = openAtSurf;
+    float spanTop = surfY;
+    float spanBot = surfY;
+    bool foundSpan = openAtSurf;
+
+    for (float y = yStart; y >= yEnd; y -= scanStep) {
+        const float sdf = combineSolidSdfExact(surfY - y, evalCapsulesAirSdf(Vector3(worldX, y, worldZ), m_caveCapsules, surfY, true));
+        if (sdf < 0.0f) {
+            if (!insideAir) {
+                insideAir = true;
+                spanTop = y;
+                foundSpan = true;
+            }
+            spanBot = y;
+        }
+        else if (insideAir) {
+            spanBot = y + scanStep * 0.5f;
+            break;
+        }
+    }
+
+    if (foundSpan) {
+        col.hasCave = true;
+        col.isOpen = openAtSurf;
+        col.caveCeil = openAtSurf ? surfY : std::min(spanTop, surfY);
+        col.caveFloor = std::min(spanBot, col.caveCeil);
+    }
     return col;
 }
 
 float Terrain::getFloorHeightAt(float worldX, float worldZ, float refY) const {
-    const CaveColumn col = sampleCaveColumn(worldX, worldZ);
-    if (!col.valid) return 0.0f;
-    if (col.hasCave && (col.isOpen || refY < col.caveCeil + 0.25f)) {
-        return col.caveFloor;
+    const float surfY = getHeightAt(worldX, worldZ);
+    if (!m_hasCaves || !hasNearbyCaveAt(worldX, worldZ, 2.0f)) {
+        return surfY;
     }
-    return col.surfaceY;
+
+    const float yTop = std::min(refY + 0.25f, surfY + 1.0f);
+    const float sdfTop = combineSolidSdfExact(surfY - yTop,
+        evalCapsulesAirSdf(Vector3(worldX, yTop, worldZ), m_caveCapsules, surfY, true));
+
+    // If refY is above intact solid ground surface, use surface height directly.
+    if (refY >= surfY - 0.1f && evalCapsulesAirSdf(Vector3(worldX, surfY, worldZ), m_caveCapsules, surfY, true) >= 0.0f) {
+        return surfY;
+    }
+
+    const float yMin = std::max(m_caveMinY - 2.0f, kCaveBedrockY);
+    float prevY = yTop;
+    float prevSdf = sdfTop;
+    const float step = 0.45f;
+    for (float y = yTop - step; y >= yMin; y -= step) {
+        const float sdf = combineSolidSdfExact(surfY - y,
+            evalCapsulesAirSdf(Vector3(worldX, y, worldZ), m_caveCapsules, surfY, true));
+        if (prevSdf <= 0.0f && sdf >= 0.0f) {
+            // Refine floor crossing cleanly.
+            float a = y;
+            float b = prevY;
+            for (int it = 0; it < 4; ++it) {
+                const float mid = 0.5f * (a + b);
+                const float ms = combineSolidSdfExact(surfY - mid,
+                    evalCapsulesAirSdf(Vector3(worldX, mid, worldZ), m_caveCapsules, surfY, true));
+                if (ms >= 0.0f) a = mid;
+                else b = mid;
+            }
+            return 0.5f * (a + b);
+        }
+        prevY = y;
+        prevSdf = sdf;
+    }
+    return surfY;
 }
 
 bool Terrain::isCaveEntranceAt(float worldX, float worldZ) const {
-    const bool hasCaveArrays = m_hasCaves
-        && m_caveFloor.size() == m_heights.size()
-        && m_caveCeil.size() == m_heights.size();
-    const bool hasBlend = m_caveEntranceBlend.size() == m_heights.size();
-    if (!hasCaveArrays && !hasBlend) {
+    if (!m_hasCaves || m_caveCapsules.empty()) {
         return false;
     }
-    const float localX = worldX - m_originX;
-    const float localZ = worldZ - m_originZ;
-    const int cx = static_cast<int>(std::round(localX / m_gridSpacing));
-    const int cz = static_cast<int>(std::round(localZ / m_gridSpacing));
-    for (int dz = -3; dz <= 3; ++dz) {
-        const int gz = cz + dz;
-        if (gz < 0 || gz >= m_depth) continue;
-        for (int dx = -3; dx <= 3; ++dx) {
-            const int gx = cx + dx;
-            if (gx < 0 || gx >= m_width) continue;
-            const size_t idx = static_cast<size_t>(gz * m_width + gx);
-            if (hasBlend && m_caveEntranceBlend[idx] > 0.18f) {
-                return true;
-            }
-            if (hasCaveArrays &&
-                (m_caveCeil[idx] - m_caveFloor[idx]) > 0.15f &&
-                (m_heights[idx] - m_caveCeil[idx]) < 0.85f) {
-                return true;
-            }
+    for (const auto& cap : m_caveCapsules) {
+        if (!cap.isPit) continue;
+        const float dx = worldX - cap.a.x;
+        const float dz = worldZ - cap.a.z;
+        const float maxR = std::max(cap.ra, cap.rb) + 4.5f;
+        if (dx * dx + dz * dz <= maxR * maxR) {
+            return true;
+        }
+    }
+    if (m_caveEntranceBlend.size() == m_heights.size()) {
+        const int gx = std::clamp(static_cast<int>(std::round((worldX - m_originX) / m_gridSpacing)), 0, m_width - 1);
+        const int gz = std::clamp(static_cast<int>(std::round((worldZ - m_originZ) / m_gridSpacing)), 0, m_depth - 1);
+        if (m_caveEntranceBlend[static_cast<size_t>(gz * m_width + gx)] > 0.15f) {
+            return true;
         }
     }
     return false;
