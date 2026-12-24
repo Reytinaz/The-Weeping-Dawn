@@ -11,7 +11,11 @@ constexpr unsigned int kLightDataUnit = 3;
 constexpr unsigned int kLightGridUnit = 4;
 constexpr unsigned int kShadowUnitStart = 5; // 5, 6, 7 for MAX_CASCADES = 3
 constexpr unsigned int kLightIndexUnit = 8;
+constexpr unsigned int kLocalShadowAtlasUnit = 9;
 constexpr unsigned int kMaterialUnitStart = 10; // 10..25
+constexpr int kLocalAtlasSize = 1024;
+constexpr int kLocalAtlasTileSize = 256;
+constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
 
 float smoothstepFloat(float edge0, float edge1, float x) {
     float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
@@ -54,6 +58,13 @@ Renderer::~Renderer() {
     if (sunMaskTexture) glDeleteTextures(1, &sunMaskTexture);
     if (moonMaskFbo) glDeleteFramebuffers(1, &moonMaskFbo);
     if (moonMaskTexture) glDeleteTextures(1, &moonMaskTexture);
+    if (sceneFBO) glDeleteFramebuffers(1, &sceneFBO);
+    if (sceneColorTex) glDeleteTextures(1, &sceneColorTex);
+    if (sceneDepthTex) glDeleteTextures(1, &sceneDepthTex);
+    if (compositeVao) glDeleteVertexArrays(1, &compositeVao);
+    if (compositeVbo) glDeleteBuffers(1, &compositeVbo);
+    if (localShadowFBO) glDeleteFramebuffers(1, &localShadowFBO);
+    if (localShadowAtlas) glDeleteTextures(1, &localShadowAtlas);
 }
 
 void Renderer::initFramebuffers() {
@@ -85,6 +96,284 @@ void Renderer::initFramebuffers() {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, moonMaskTexture, 0);
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Renderer::initSceneFramebuffer() {
+    if (sceneFBO) return;
+
+    glGenFramebuffers(1, &sceneFBO);
+    glGenTextures(1, &sceneColorTex);
+    glGenTextures(1, &sceneDepthTex);
+
+    sceneFBOWidth = std::max(width, 1);
+    sceneFBOHeight = std::max(height, 1);
+
+    glBindTexture(GL_TEXTURE_2D, sceneColorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, sceneFBOWidth, sceneFBOHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glBindTexture(GL_TEXTURE_2D, sceneDepthTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, sceneFBOWidth, sceneFBOHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColorTex, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sceneDepthTex, 0);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::cerr << "Scene FBO incomplete; falling back to direct rendering" << std::endl;
+        glDeleteFramebuffers(1, &sceneFBO); sceneFBO = 0;
+        glDeleteTextures(1, &sceneColorTex); sceneColorTex = 0;
+        glDeleteTextures(1, &sceneDepthTex); sceneDepthTex = 0;
+        sceneFBOWidth = sceneFBOHeight = 0;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    if (!compositeShaderReady) {
+        compositeShaderReady = compositeShader.loadFromSource(
+            RendererShaders::buildCompositeVertexShader(),
+            RendererShaders::buildCompositeFragmentShader()
+        );
+        if (compositeShaderReady) {
+            float quad[] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+            glGenVertexArrays(1, &compositeVao);
+            glGenBuffers(1, &compositeVbo);
+            glBindVertexArray(compositeVao);
+            glBindBuffer(GL_ARRAY_BUFFER, compositeVbo);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+            glEnableVertexAttribArray(0);
+            glBindVertexArray(0);
+        }
+        else {
+            std::cerr << "Failed to load AO/GI composite shader" << std::endl;
+        }
+    }
+}
+
+void Renderer::resizeSceneFramebuffer(int w, int h) {
+    if (!sceneFBO || w <= 0 || h <= 0) return;
+    if (w == sceneFBOWidth && h == sceneFBOHeight) return;
+
+    sceneFBOWidth = w;
+    sceneFBOHeight = h;
+
+    glBindTexture(GL_TEXTURE_2D, sceneColorTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, sceneFBOWidth, sceneFBOHeight, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glBindTexture(GL_TEXTURE_2D, sceneDepthTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, sceneFBOWidth, sceneFBOHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void Renderer::initLocalShadowAtlas() {
+    if (localShadowFBO) return;
+
+    glGenTextures(1, &localShadowAtlas);
+    glBindTexture(GL_TEXTURE_2D, localShadowAtlas);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+        kLocalAtlasSize, kLocalAtlasSize, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+
+    glGenFramebuffers(1, &localShadowFBO);
+    glBindFramebuffer(GL_FRAMEBUFFER, localShadowFBO);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, localShadowAtlas, 0);
+    glDrawBuffer(GL_NONE);
+    glReadBuffer(GL_NONE);
+
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        std::cerr << "Local shadow atlas FBO incomplete" << std::endl;
+        glDeleteFramebuffers(1, &localShadowFBO); localShadowFBO = 0;
+        glDeleteTextures(1, &localShadowAtlas); localShadowAtlas = 0;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    if (!localDepthShaderReady) {
+        localDepthShaderReady = localDepthShader.loadFromSource(
+            RendererShaders::buildLocalDepthVertexShader(),
+            RendererShaders::buildLocalDepthFragmentShader()
+        );
+        if (!localDepthShaderReady) {
+            std::cerr << "Failed to load local shadow depth shader" << std::endl;
+        }
+    }
+    spotShadowMatrices.assign(LightManager::MAX_SPOT_SHADOW_LIGHTS, Matrix4::identity());
+}
+
+void Renderer::renderLocalShadows(const std::vector<std::shared_ptr<Object3D>>& objects) {
+    spotShadowMatrices.assign(LightManager::MAX_SPOT_SHADOW_LIGHTS, Matrix4::identity());
+    if (!localShadowFBO || !localShadowAtlas || !localDepthShaderReady) return;
+
+    const auto& pointLights = lightManager.getPointShadowLights();
+    const auto& spotLights = lightManager.getSpotShadowLights();
+    if (pointLights.empty() && spotLights.empty()) return;
+
+    std::vector<std::shared_ptr<Terrain>> chunks;
+    if (chunkManager) {
+        chunks = chunkManager->getVisibleChunks();
+    }
+
+    auto renderGeometryForLight = [&](const LightManager::ShadowLightEntry& entry, const Matrix4& vp) {
+        localDepthShader.setUniform("lightSpaceMatrix", vp);
+        localDepthShader.setUniform("uLightPos", entry.position);
+        localDepthShader.setUniform("uLightRange", std::max(entry.range, 0.1f));
+
+        const Instance* parentRaw = entry.light ? entry.light->parent.lock().get() : nullptr;
+        const float maxObjDist = entry.range + 20.0f;
+        const float maxObjDistSq = maxObjDist * maxObjDist;
+
+        for (const auto& obj : objects) {
+            if (!obj || !obj->initialized || !obj->isVisible()) continue;
+            // Skip the light's parent mesh (e.g., Lamp cube enclosing a point light).
+            if (parentRaw && obj.get() == parentRaw) continue;
+            Matrix4 model = obj->getTransform();
+            float dx = model.data[12] - entry.position.x;
+            float dy = model.data[13] - entry.position.y;
+            float dz = model.data[14] - entry.position.z;
+            if (dx * dx + dy * dy + dz * dz > maxObjDistSq) continue;
+            localDepthShader.setUniform("model", model);
+            obj->render();
+        }
+
+        if (!chunks.empty()) {
+            Matrix4 identity = Matrix4::identity();
+            localDepthShader.setUniform("model", identity);
+            const Vector3 lMin(entry.position.x - entry.range, entry.position.y - entry.range, entry.position.z - entry.range);
+            const Vector3 lMax(entry.position.x + entry.range, entry.position.y + entry.range, entry.position.z + entry.range);
+            for (const auto& chunk : chunks) {
+                if (!chunk) continue;
+                Vector3 cMin, cMax;
+                chunk->getWorldBounds(cMin, cMax);
+                if (cMax.x < lMin.x || cMin.x > lMax.x ||
+                    cMax.y < lMin.y || cMin.y > lMax.y ||
+                    cMax.z < lMin.z || cMin.z > lMax.z) {
+                    continue;
+                }
+                chunk->draw();
+            }
+        }
+    };
+
+    glBindFramebuffer(GL_FRAMEBUFFER, localShadowFBO);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(1.2f, 2.5f);
+
+    glViewport(0, 0, kLocalAtlasSize, kLocalAtlasSize);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    localDepthShader.use();
+
+    static const Vector3 kFaceDirs[6] = {
+        Vector3( 1.0f,  0.0f,  0.0f),
+        Vector3(-1.0f,  0.0f,  0.0f),
+        Vector3( 0.0f,  1.0f,  0.0f),
+        Vector3( 0.0f, -1.0f,  0.0f),
+        Vector3( 0.0f,  0.0f,  1.0f),
+        Vector3( 0.0f,  0.0f, -1.0f)
+    };
+    static const Vector3 kFaceUps[6] = {
+        Vector3(0.0f, -1.0f,  0.0f),
+        Vector3(0.0f, -1.0f,  0.0f),
+        Vector3(0.0f,  0.0f,  1.0f),
+        Vector3(0.0f,  0.0f, -1.0f),
+        Vector3(0.0f, -1.0f,  0.0f),
+        Vector3(0.0f, -1.0f,  0.0f)
+    };
+
+    const float halfPi = 90.0f * kDegToRad;
+    for (size_t s = 0; s < pointLights.size() && s < static_cast<size_t>(LightManager::MAX_POINT_SHADOW_LIGHTS); ++s) {
+        const auto& entry = pointLights[s];
+        const float nearP = 0.2f;
+        const float farP = std::max(entry.range, 1.0f);
+        Matrix4 proj = Matrix4::perspective(halfPi, 1.0f, nearP, farP);
+        for (int f = 0; f < 6; ++f) {
+            int tile = static_cast<int>(s) * 6 + f;
+            int tx = (tile % 4) * kLocalAtlasTileSize;
+            int ty = (tile / 4) * kLocalAtlasTileSize;
+            glViewport(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
+            Matrix4 view = Matrix4::lookAt(entry.position, entry.position + kFaceDirs[f], kFaceUps[f]);
+            renderGeometryForLight(entry, proj * view);
+        }
+    }
+
+    for (size_t s = 0; s < spotLights.size() && s < static_cast<size_t>(LightManager::MAX_SPOT_SHADOW_LIGHTS); ++s) {
+        const auto& entry = spotLights[s];
+        const float nearP = 0.2f;
+        const float farP = std::max(entry.range, 1.0f);
+        const float fovRad = std::clamp(entry.outerCutOffDeg * 2.1f, 12.0f, 150.0f) * kDegToRad;
+        Matrix4 proj = Matrix4::perspective(fovRad, 1.0f, nearP, farP);
+        Vector3 up = (std::abs(entry.direction.y) > 0.96f) ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
+        Matrix4 view = Matrix4::lookAt(entry.position, entry.position + entry.direction, up);
+        Matrix4 vp = proj * view;
+        spotShadowMatrices[s] = vp;
+
+        int tile = 12 + static_cast<int>(s);
+        int tx = (tile % 4) * kLocalAtlasTileSize;
+        int ty = (tile / 4) * kLocalAtlasTileSize;
+        glViewport(tx, ty, kLocalAtlasTileSize, kLocalAtlasTileSize);
+        renderGeometryForLight(entry, vp);
+    }
+
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void Renderer::renderCompositePass(float fogStart, float fogEnd) {
+    if (!compositeShaderReady || !sceneColorTex || !sceneDepthTex || !camera) return;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width, height);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_ALWAYS);
+    glDepthMask(GL_TRUE);
+
+    compositeShader.use();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sceneColorTex);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, sceneDepthTex);
+
+    compositeShader.setUniform("sceneColor", 0);
+    compositeShader.setUniform("sceneDepth", 1);
+    compositeShader.setUniform("nearPlane", std::max(camera->nearPlane, 0.01f));
+    compositeShader.setUniform("farPlane", std::max(camera->farPlane, camera->nearPlane + 1.0f));
+    compositeShader.setUniform("tanHalfFov", std::tan(std::clamp(camera->fov, 0.05f, 3.05f) * 0.5f));
+    compositeShader.setUniform("aspect", std::max(camera->aspectRatio, 0.05f));
+    compositeShader.setUniform("texelSize", 1.0f / static_cast<float>(std::max(width, 1)), 1.0f / static_cast<float>(std::max(height, 1)));
+    compositeShader.setUniform("fogStart", fogStart);
+    compositeShader.setUniform("fogEnd", fogEnd);
+    compositeShader.setUniform("giQuality", giQuality);
+
+    glBindVertexArray(compositeVao);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glBindVertexArray(0);
+
+    glDepthFunc(GL_LESS);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glActiveTexture(GL_TEXTURE0);
 }
 
 bool Renderer::init() {
@@ -140,6 +429,8 @@ bool Renderer::init() {
     for (int i = 0; i < 16; ++i) {
         shader->setUniform("materialTextures[" + std::to_string(i) + "]", static_cast<int>(kMaterialUnitStart + i));
     }
+    shader->setUniform("localShadowAtlas", static_cast<int>(kLocalShadowAtlasUnit));
+    shader->setUniform("giQuality", giQuality);
 
     glEnable(GL_DEPTH_TEST);
     glCullFace(GL_BACK);
@@ -150,6 +441,8 @@ bool Renderer::init() {
     glClearColor(0.2f, 0.2f, 0.2f, 1.0f);
 
     initFramebuffers();
+    initSceneFramebuffer();
+    initLocalShadowAtlas();
 
     std::cout << "Renderer initialized successfully (max lights: " << LightManager::MAX_GPU_LIGHTS << ")" << std::endl;
     return true;
@@ -162,11 +455,16 @@ void Renderer::setSize(int w, int h) {
     if (camera) {
         camera->aspectRatio = static_cast<float>(w) / static_cast<float>(h);
     }
+    resizeSceneFramebuffer(width, height);
     glViewport(0, 0, w, h);
 }
 
 void Renderer::setDebug(bool b) {
     debugEnabled = b;
+}
+
+void Renderer::setGIQuality(int quality) {
+    giQuality = std::clamp(quality, 0, 3);
 }
 
 void Renderer::setShadowsQuality(int quality) {
@@ -276,21 +574,60 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
         shadowMap->render(objects, *camera, globalLight, shadowDist);
     }
 
+    const float fogEnd = std::max(viewDistance * 170.0f, 32.0f);
+    const float fogStart = fogEnd * currentDimension->fogStart;
+
+    activeLightsScratch.clear();
+    for (const auto& body : currentDimension->celestialBodies) {
+        if (body && body->sourceLight && body->sourceLight->enabled &&
+            body->name == currentDimension->mainLightSource) {
+            activeLightsScratch.push_back(body->sourceLight.get());
+            break;
+        }
+    }
+    for (const auto& body : currentDimension->celestialBodies) {
+        if (body && body->sourceLight && body->sourceLight->enabled &&
+            body->name != currentDimension->mainLightSource) {
+            activeLightsScratch.push_back(body->sourceLight.get());
+        }
+    }
+    for (const auto& light : lights) {
+        if (light && light->enabled) {
+            activeLightsScratch.push_back(light.get());
+        }
+    }
+
+    lightManager.build(activeLightsScratch, camera->position, std::max(fogEnd, 64.0f));
+
+    // Always-on shadows from nearby point/spot SourceLights.
+    renderLocalShadows(objects);
+
+    const bool useComposite = !wireframeEnabled && sceneFBO && compositeShaderReady;
+    if (useComposite) {
+        resizeSceneFramebuffer(width, height);
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
+    }
+    else {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+
     glViewport(0, 0, width, height);
     glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     clear();
     shader->use();
 
-    const float fogEnd = std::max(viewDistance * 170.0f, 32.0f);
     shader->setUniform("view", camera->getViewMatrix());
     shader->setUniform("projection", camera->getProjectionMatrix());
     shader->setUniform("viewPos", camera->position);
     shader->setUniform("gamma", gamma);
-    shader->setUniform("fogStart", fogEnd * currentDimension->fogStart);
+    shader->setUniform("fogStart", fogStart);
     shader->setUniform("fogEnd", fogEnd);
     shader->setUniform("skyColor", currentDimension->skyColor);
+    shader->setUniform("giQuality", giQuality);
 
     if (currentDimension->skybox) {
         glActiveTexture(GL_TEXTURE0 + kSkyboxTextureUnit);
@@ -317,31 +654,59 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     shader->setUniform("shadowStrength", shadowStrength);
     shader->setUniform("shadowLightDir", shadowLightDir);
 
-    activeLightsScratch.clear();
-    for (const auto& body : currentDimension->celestialBodies) {
-        if (body && body->sourceLight && body->sourceLight->enabled &&
-            body->name == currentDimension->mainLightSource) {
-            activeLightsScratch.push_back(body->sourceLight.get());
-            break;
-        }
-    }
-    for (const auto& body : currentDimension->celestialBodies) {
-        if (body && body->sourceLight && body->sourceLight->enabled &&
-            body->name != currentDimension->mainLightSource) {
-            activeLightsScratch.push_back(body->sourceLight.get());
-        }
-    }
-    for (const auto& light : lights) {
-        if (light && light->enabled) {
-            activeLightsScratch.push_back(light.get());
-        }
-    }
-
-    lightManager.build(activeLightsScratch, camera->position, std::max(fogEnd, 64.0f));
     lightManager.uploadAndBind(*shader, kLightDataUnit, kLightGridUnit, kLightIndexUnit);
 
+    glActiveTexture(GL_TEXTURE0 + kLocalShadowAtlasUnit);
+    glBindTexture(GL_TEXTURE_2D, localShadowAtlas ? localShadowAtlas : whiteTexture);
+    shader->setUniform("localShadowAtlas", static_cast<int>(kLocalShadowAtlasUnit));
+
+    const auto& pointShadowLights = lightManager.getPointShadowLights();
+    const int pointCount = static_cast<int>(std::min(pointShadowLights.size(), static_cast<size_t>(LightManager::MAX_POINT_SHADOW_LIGHTS)));
+    shader->setUniform("pointShadowCount", pointCount);
+    for (int i = 0; i < LightManager::MAX_POINT_SHADOW_LIGHTS; ++i) {
+        std::string idx = std::to_string(i);
+        if (i < pointCount) {
+            const auto& e = pointShadowLights[static_cast<size_t>(i)];
+            shader->setUniform("pointShadowLightIdx[" + idx + "]", e.gpuIndex);
+            shader->setUniform("pointShadowPosRange[" + idx + "]", e.position.x, e.position.y, e.position.z, e.range);
+        }
+        else {
+            shader->setUniform("pointShadowLightIdx[" + idx + "]", -1);
+            shader->setUniform("pointShadowPosRange[" + idx + "]", 0.0f, 0.0f, 0.0f, 1.0f);
+        }
+    }
+
+    const auto& spotShadowLights = lightManager.getSpotShadowLights();
+    const int spotCount = static_cast<int>(std::min(spotShadowLights.size(), static_cast<size_t>(LightManager::MAX_SPOT_SHADOW_LIGHTS)));
+    shader->setUniform("spotShadowCount", spotCount);
+    for (int i = 0; i < LightManager::MAX_SPOT_SHADOW_LIGHTS; ++i) {
+        std::string idx = std::to_string(i);
+        if (i < spotCount) {
+            const auto& e = spotShadowLights[static_cast<size_t>(i)];
+            shader->setUniform("spotShadowLightIdx[" + idx + "]", e.gpuIndex);
+            shader->setUniform("spotShadowPosRange[" + idx + "]", e.position.x, e.position.y, e.position.z, e.range);
+            shader->setUniform("spotShadowMatrices[" + idx + "]", spotShadowMatrices[static_cast<size_t>(i)]);
+        }
+        else {
+            shader->setUniform("spotShadowLightIdx[" + idx + "]", -1);
+            shader->setUniform("spotShadowPosRange[" + idx + "]", 0.0f, 0.0f, 0.0f, 1.0f);
+            shader->setUniform("spotShadowMatrices[" + idx + "]", Matrix4::identity());
+        }
+    }
+
+    if (wireframeEnabled) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+    }
     renderObjects(objects);
     renderTerrain();
+    if (wireframeEnabled) {
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    }
+
+    if (useComposite) {
+        renderCompositePass(fogStart, fogEnd);
+    }
+
     glActiveTexture(GL_TEXTURE0);
 }
 

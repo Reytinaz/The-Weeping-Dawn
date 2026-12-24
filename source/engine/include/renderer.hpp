@@ -16,12 +16,30 @@ class Renderer {
 private:
     bool depthShaderLoaded = false;
     bool debugEnabled = false;
+    bool wireframeEnabled = false;
     int shadowsQuality = 2;
+    int giQuality = 1;
     int width = 1280;
     int height = 720;
     unsigned int whiteTexture = 0;
     unsigned int depthFBO = 0;
     unsigned int depthTexture = 0;
+
+    unsigned int sceneFBO = 0;
+    unsigned int sceneColorTex = 0;
+    unsigned int sceneDepthTex = 0;
+    int sceneFBOWidth = 0;
+    int sceneFBOHeight = 0;
+    Shader compositeShader;
+    bool compositeShaderReady = false;
+    unsigned int compositeVao = 0;
+    unsigned int compositeVbo = 0;
+
+    unsigned int localShadowFBO = 0;
+    unsigned int localShadowAtlas = 0;
+    Shader localDepthShader;
+    bool localDepthShaderReady = false;
+    std::vector<Matrix4> spotShadowMatrices;
 
     unsigned int sunMaskFbo = 0;
     unsigned int sunMaskTexture = 0;
@@ -45,6 +63,11 @@ private:
 
     void renderLightMask(const SourceLight& light, unsigned int fbo);
     void initFramebuffers();
+    void initSceneFramebuffer();
+    void resizeSceneFramebuffer(int w, int h);
+    void initLocalShadowAtlas();
+    void renderLocalShadows(const std::vector<std::shared_ptr<Object3D>>& objects);
+    void renderCompositePass(float fogStart, float fogEnd);
     void renderObjects(const std::vector<std::shared_ptr<Object3D>>& objects);
     void renderTerrain();
 
@@ -62,6 +85,10 @@ public:
     bool init();
     void setSize(int w, int h);
     void setDebug(bool b);
+    void setWireframe(bool b) { wireframeEnabled = b; }
+    bool isWireframe() const { return wireframeEnabled; }
+    void setGIQuality(int quality);
+    int getGIQuality() const { return giQuality; }
     void setShadowsQuality(int quality);
     int getShadowsQuality() const { return shadowsQuality; }
     void setShadowsEnabled(bool enabled) { setShadowsQuality(enabled ? 2 : 0); }

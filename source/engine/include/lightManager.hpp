@@ -12,6 +12,17 @@ public:
     static constexpr int LIGHT_GRID_SIZE = 32;
     static constexpr int MAX_GRID_INDICES = 65536;
     static constexpr int FLOATS_PER_LIGHT = 16; // 4 x vec4
+    static constexpr int MAX_POINT_SHADOW_LIGHTS = 2;
+    static constexpr int MAX_SPOT_SHADOW_LIGHTS = 4;
+
+    struct ShadowLightEntry {
+        const SourceLight* light = nullptr;
+        int gpuIndex = -1;
+        Vector3 position;
+        Vector3 direction;
+        float range = 1.0f;
+        float outerCutOffDeg = 17.5f;
+    };
 
     LightManager() = default;
     ~LightManager();
@@ -42,6 +53,8 @@ public:
     const std::vector<float>& getLightData() const { return lightData; }
     const std::vector<int32_t>& getGridCells() const { return gridCells; }
     const std::vector<int32_t>& getLightIndices() const { return lightIndices; }
+    const std::vector<ShadowLightEntry>& getPointShadowLights() const { return pointShadowLights; }
+    const std::vector<ShadowLightEntry>& getSpotShadowLights() const { return spotShadowLights; }
 
 private:
     struct LocalCandidate {
@@ -85,6 +98,8 @@ private:
     std::vector<const SourceLight*> dirScratch;
     std::vector<LocalCandidate> localScratch;
     std::vector<std::vector<int32_t>> cellBuckets;
+    std::vector<ShadowLightEntry> pointShadowLights;
+    std::vector<ShadowLightEntry> spotShadowLights;
 
     void packLight(float x0, float y0, float z0, float w0,
                    float x1, float y1, float z1, float w1,

@@ -83,7 +83,8 @@ jobs:
           lib/
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
     - name: Checkout
       uses: actions/checkout@v4
@@ -111,16 +112,17 @@ jobs:
     - name: Prepare artifact
       run: |
         cp build/TheWeepingDawn .
-        mkdir -p lib
+        mkdir -p lib Frameworks
         cp -a ${{ github.workspace }}/sfml/lib/libsfml-*.dylib lib/ 2>/dev/null || true
         if [ -d "${{ github.workspace }}/sfml/Frameworks" ]; then
-          cp -a ${{ github.workspace }}/sfml/Frameworks Frameworks
+          cp -a ${{ github.workspace }}/sfml/Frameworks/. Frameworks/
         fi
 
     - name: Upload macOS artifact
       uses: actions/upload-artifact@v4
       with:
         name: TheWeepingDawn-macOS
+        if-no-files-found: warn
         path: |
           TheWeepingDawn
           assets/

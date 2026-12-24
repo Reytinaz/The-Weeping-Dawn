@@ -148,6 +148,16 @@ std::string buildMainFragmentShader(int maxCascades) {
         uniform float fogEnd;
         uniform vec3 skyColor;
 
+        uniform sampler2D localShadowAtlas;
+        uniform int pointShadowCount;
+        uniform int pointShadowLightIdx[2];
+        uniform vec4 pointShadowPosRange[2];
+        uniform int spotShadowCount;
+        uniform int spotShadowLightIdx[4];
+        uniform mat4 spotShadowMatrices[4];
+        uniform vec4 spotShadowPosRange[4];
+        uniform int giQuality;
+
         float noise2D(vec2 p) {
             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
@@ -271,6 +281,100 @@ std::string buildMainFragmentShader(int maxCascades) {
 
             float unusedDiff = 0.0;
             return shadeBlinnPhong(lightDir, colInt.rgb, colInt.a, attenuation, norm, viewDir, unusedDiff);
+        }
+
+)" + R"(
+        float sampleAtlasPCF(int tile, vec2 localUV, float currentDepth, float biasNorm) {
+            float tx = float(tile - (tile / 4) * 4);
+            float ty = float(tile / 4);
+            vec2 tileOrigin = vec2(tx, ty) * 0.25;
+            vec2 innerMin = tileOrigin + vec2(0.0015);
+            vec2 innerMax = tileOrigin + vec2(0.2485);
+            vec2 clampedLocal = clamp(localUV, vec2(0.006), vec2(0.994));
+            vec2 baseUV = tileOrigin + clampedLocal * 0.25;
+            vec2 off = vec2(0.00075);
+            float cmp = clamp(currentDepth - biasNorm, 0.0, 1.0);
+            float lit = 0.0;
+            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-off.x, -off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( off.x, -off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2(-off.x,  off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            lit += (cmp <= texture(localShadowAtlas, clamp(baseUV + vec2( off.x,  off.y), innerMin, innerMax)).r) ? 1.0 : 0.0;
+            return lit * 0.25;
+        }
+
+        float samplePointShadow(int slot, vec3 worldPos, vec3 geomNorm) {
+            vec4 pr = (slot == 0) ? pointShadowPosRange[0] : pointShadowPosRange[1];
+            float range = max(pr.w, 0.1);
+            vec3 v = worldPos - pr.xyz;
+            float dist = length(v);
+            if (dist <= 0.05 || dist >= range) return 1.0;
+
+            vec3 lightDir = -v / dist;
+            float nDotL = max(dot(geomNorm, lightDir), 0.0);
+            vec3 av = abs(v);
+            int face = 0;
+            float ma = 1.0;
+            vec2 sc = vec2(0.0);
+            if (av.x >= av.y && av.x >= av.z) {
+                ma = av.x;
+                if (v.x >= 0.0) { face = 0; sc = vec2(-v.z, -v.y); }
+                else            { face = 1; sc = vec2( v.z, -v.y); }
+            }
+            else if (av.y >= av.x && av.y >= av.z) {
+                ma = av.y;
+                if (v.y >= 0.0) { face = 2; sc = vec2( v.x,  v.z); }
+                else            { face = 3; sc = vec2( v.x, -v.z); }
+            }
+            else {
+                ma = av.z;
+                if (v.z >= 0.0) { face = 4; sc = vec2( v.x, -v.y); }
+                else            { face = 5; sc = vec2(-v.x, -v.y); }
+            }
+            vec2 localUV = 0.5 * (sc / max(ma, 1e-5) + 1.0);
+            float currentDepth = dist / range;
+            float biasNorm = (0.045 + 0.12 * (1.0 - nDotL)) / range;
+            return sampleAtlasPCF(slot * 6 + face, localUV, currentDepth, biasNorm);
+        }
+
+        float sampleSpotShadow(int slot, vec3 worldPos, vec3 geomNorm) {
+            vec4 pr = spotShadowPosRange[0];
+            mat4 mat = spotShadowMatrices[0];
+            if (slot == 1)      { pr = spotShadowPosRange[1]; mat = spotShadowMatrices[1]; }
+            else if (slot == 2) { pr = spotShadowPosRange[2]; mat = spotShadowMatrices[2]; }
+            else if (slot == 3) { pr = spotShadowPosRange[3]; mat = spotShadowMatrices[3]; }
+
+            float range = max(pr.w, 0.1);
+            vec3 v = worldPos - pr.xyz;
+            float dist = length(v);
+            if (dist <= 0.05 || dist >= range) return 1.0;
+
+            vec3 lightDir = -v / dist;
+            float nDotL = max(dot(geomNorm, lightDir), 0.0);
+            vec3 biasedPos = worldPos + geomNorm * (0.04 + 0.08 * (1.0 - nDotL));
+            vec4 clip = mat * vec4(biasedPos, 1.0);
+            if (clip.w <= 1e-4) return 1.0;
+            vec2 localUV = (clip.xy / clip.w) * 0.5 + 0.5;
+            if (localUV.x <= 0.0 || localUV.x >= 1.0 || localUV.y <= 0.0 || localUV.y >= 1.0) return 1.0;
+
+            float currentDepth = dist / range;
+            float biasNorm = (0.04 + 0.10 * (1.0 - nDotL)) / range;
+            return sampleAtlasPCF(12 + slot, localUV, currentDepth, biasNorm);
+        }
+
+        float getLocalLightShadow(int lightIdx, vec3 worldPos, vec3 geomNorm) {
+            if (pointShadowCount > 0 && pointShadowLightIdx[0] == lightIdx) {
+                return samplePointShadow(0, worldPos, geomNorm);
+            }
+            if (pointShadowCount > 1 && pointShadowLightIdx[1] == lightIdx) {
+                return samplePointShadow(1, worldPos, geomNorm);
+            }
+            for (int s = 0; s < 4; ++s) {
+                if (s >= spotShadowCount) break;
+                if (spotShadowLightIdx[s] == lightIdx) {
+                    return sampleSpotShadow(s, worldPos, geomNorm);
+                }
+            }
+            return 1.0;
         }
 
 )" + R"(
@@ -404,13 +508,25 @@ std::string buildMainFragmentShader(int maxCascades) {
                     int count = cellInfo.y;
                     for (int i = 0; i < count; ++i) {
                         int lightIdx = texelFetch(lightIndexTex, offset + i).r;
-                        lighting += calcLocalLight(lightIdx, norm, FragPos, viewDir);
+                        vec3 lCol = calcLocalLight(lightIdx, norm, FragPos, viewDir);
+                        if (dot(lCol, lCol) > 1e-7) {
+                            lCol *= getLocalLightShadow(lightIdx, FragPos, norm);
+                        }
+                        lighting += lCol;
                     }
                 }
             }
 
             float ambientSky = mix(0.12, 1.0, skyVis);
             vec3 ambient = ambientStrength * ambientLightColor * ambientSky;
+            if (giQuality > 0) {
+                float giAmt = (giQuality == 1) ? 0.12 : ((giQuality == 2) ? 0.20 : 0.28);
+                float hemi = clamp(norm.y * 0.5 + 0.5, 0.0, 1.0);
+                vec3 groundTint = mix(vec3(0.45, 0.40, 0.34), ambientLightColor, 0.45);
+                vec3 skyTint = mix(ambientLightColor, skyColor, 0.35);
+                vec3 bounceColor = mix(groundTint, skyTint, hemi);
+                ambient += bounceColor * (ambientStrength * giAmt * mix(0.35, 1.0, skyVis));
+            }
             vec3 directLight = (ambient + lighting) * materialColor.rgb;
 
             float reflectionStrength = reflectivity * sqrt(max(sunDiff, 0.0)) * skyVis;
@@ -474,6 +590,179 @@ std::string buildMaskFragmentShader() {
         uniform vec3 lightColor;
         void main() {
             FragColor = vec4(lightColor, 1.0);
+        }
+    )";
+}
+
+std::string buildLocalDepthVertexShader() {
+    return R"(#version 330 core
+        layout (location = 0) in vec3 aPos;
+        uniform mat4 lightSpaceMatrix;
+        uniform mat4 model;
+        out vec3 vWorldPos;
+        void main() {
+            vec4 worldPos = model * vec4(aPos, 1.0);
+            vWorldPos = worldPos.xyz;
+            gl_Position = lightSpaceMatrix * worldPos;
+        }
+    )";
+}
+
+std::string buildLocalDepthFragmentShader() {
+    return R"(#version 330 core
+        in vec3 vWorldPos;
+        uniform vec3 uLightPos;
+        uniform float uLightRange;
+        void main() {
+            float d = length(vWorldPos - uLightPos) / max(uLightRange, 0.1);
+            gl_FragDepth = clamp(d, 0.0, 1.0);
+        }
+    )";
+}
+
+std::string buildCompositeVertexShader() {
+    return R"(#version 330 core
+        layout (location = 0) in vec2 aPos;
+        out vec2 vUV;
+        void main() {
+            vUV = aPos * 0.5 + 0.5;
+            gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+    )";
+}
+
+std::string buildCompositeFragmentShader() {
+    return R"(#version 330 core
+        in vec2 vUV;
+        out vec4 FragColor;
+
+        uniform sampler2D sceneColor;
+        uniform sampler2D sceneDepth;
+        uniform float nearPlane;
+        uniform float farPlane;
+        uniform float tanHalfFov;
+        uniform float aspect;
+        uniform vec2 texelSize;
+        uniform float fogStart;
+        uniform float fogEnd;
+        uniform int giQuality;
+
+        float interleavedGradientNoise(vec2 p) {
+            return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+        }
+
+        vec3 reconstructViewPos(vec2 uv, float depth) {
+            float zNdc = depth * 2.0 - 1.0;
+            float viewZ = (2.0 * nearPlane * farPlane) /
+                (zNdc * (farPlane - nearPlane) - (farPlane + nearPlane));
+            vec2 ndc = uv * 2.0 - 1.0;
+            float dist = -viewZ;
+            return vec3(ndc.x * tanHalfFov * aspect * dist, ndc.y * tanHalfFov * dist, viewZ);
+        }
+
+        void main() {
+            vec4 baseSample = texture(sceneColor, vUV);
+            float rawDepth = texture(sceneDepth, vUV).r;
+            gl_FragDepth = rawDepth;
+
+            if (rawDepth >= 0.999999) {
+                FragColor = baseSample;
+                return;
+            }
+
+            vec3 P = reconstructViewPos(vUV, rawDepth);
+            float viewDist = -P.z;
+
+            // Fade AO and SSGI smoothly away well before the far fog horizon.
+            float fogFade = 1.0 - smoothstep(max(fogStart * 0.55, 16.0), max(fogEnd * 0.88, 32.0), viewDist);
+            if (fogFade <= 0.005) {
+                FragColor = baseSample;
+                return;
+            }
+
+            vec3 dPdx = dFdx(P);
+            vec3 dPdy = dFdy(P);
+            vec3 N = cross(dPdx, dPdy);
+            float nLen = length(N);
+            if (nLen <= 1e-6) {
+                FragColor = baseSample;
+                return;
+            }
+            N /= nLen;
+            if (dot(N, -P) < 0.0) N = -N;
+
+            float rot = interleavedGradientNoise(gl_FragCoord.xy) * 6.2831853;
+            mat2 R = mat2(cos(rot), -sin(rot), sin(rot), cos(rot));
+
+            // Always-on lightweight Ambient Occlusion (8 rotated spiral taps).
+            float aoWorldRadius = 1.15;
+            float projScale = 0.5 / max(tanHalfFov * max(viewDist, 0.35), 0.1);
+            vec2 aoRadiusUV = clamp(vec2(aoWorldRadius * projScale / max(aspect, 0.2), aoWorldRadius * projScale),
+                                    texelSize * 2.0, vec2(0.055));
+
+            const vec2 aoOffsets[8] = vec2[8](
+                vec2( 0.26,  0.00), vec2(-0.18,  0.32),
+                vec2(-0.46, -0.10), vec2( 0.14, -0.56),
+                vec2( 0.62,  0.24), vec2(-0.34,  0.66),
+                vec2(-0.78, -0.34), vec2( 0.42, -0.78)
+            );
+
+            float occ = 0.0;
+            for (int i = 0; i < 8; ++i) {
+                vec2 suv = vUV + (R * aoOffsets[i]) * aoRadiusUV;
+                if (suv.x <= 0.001 || suv.x >= 0.999 || suv.y <= 0.001 || suv.y >= 0.999) continue;
+                float sd = texture(sceneDepth, suv).r;
+                if (sd >= 0.999999) continue;
+                vec3 S = reconstructViewPos(suv, sd);
+                vec3 diff = S - P;
+                float dLen = length(diff);
+                if (dLen <= 0.03 || dLen > aoWorldRadius * 2.2) continue;
+                float nDot = dot(N, diff / dLen);
+                float rangeW = 1.0 - smoothstep(aoWorldRadius * 0.55, aoWorldRadius * 2.2, dLen);
+                occ += max(nDot - 0.12, 0.0) * rangeW;
+            }
+            float ao = clamp(1.0 - (occ / 8.0) * 1.15 * fogFade, 0.62, 1.0);
+            vec3 color = baseSample.rgb * ao;
+
+            // Configurable lightweight Global Illumination (screen-space bounce gather).
+            if (giQuality > 0) {
+                int giTaps = (giQuality == 1) ? 6 : ((giQuality == 2) ? 10 : 16);
+                float giStrength = (giQuality == 1) ? 0.16 : ((giQuality == 2) ? 0.26 : 0.36);
+                float giWorldRadius = 3.2;
+                vec2 giRadiusUV = clamp(vec2(giWorldRadius * projScale / max(aspect, 0.2), giWorldRadius * projScale),
+                                        texelSize * 4.0, vec2(0.11));
+
+                vec3 giAccum = vec3(0.0);
+                float giWeightSum = 0.0;
+                float angleStep = 2.3999632; // golden angle
+                for (int i = 0; i < 16; ++i) {
+                    if (i >= giTaps) break;
+                    float frac = (float(i) + 0.5) / float(giTaps);
+                    float ang = rot + float(i) * angleStep;
+                    vec2 dir = vec2(cos(ang), sin(ang));
+                    vec2 suv = vUV + dir * (giRadiusUV * sqrt(frac));
+                    if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998) continue;
+                    float sd = texture(sceneDepth, suv).r;
+                    if (sd >= 0.999999) continue;
+                    vec3 S = reconstructViewPos(suv, sd);
+                    vec3 diff = S - P;
+                    float dLen = length(diff);
+                    if (dLen <= 0.08 || dLen > giWorldRadius * 2.5) continue;
+                    float rangeW = 1.0 - smoothstep(giWorldRadius * 0.4, giWorldRadius * 2.5, dLen);
+                    float facing = max(dot(N, diff / dLen) * 0.7 + 0.3, 0.0);
+                    vec3 sCol = min(texture(sceneColor, suv).rgb, vec3(1.5));
+                    float w = rangeW * facing;
+                    giAccum += sCol * w;
+                    giWeightSum += w;
+                }
+                if (giWeightSum > 0.01) {
+                    vec3 indirect = giAccum / max(giWeightSum, 1.0);
+                    vec3 albedoHint = mix(vec3(0.5), clamp(baseSample.rgb, vec3(0.0), vec3(1.0)), 0.5);
+                    color += indirect * (albedoHint + vec3(0.35)) * (giStrength * fogFade);
+                }
+            }
+
+            FragColor = vec4(max(color, vec3(0.0)), baseSample.a);
         }
     )";
 }

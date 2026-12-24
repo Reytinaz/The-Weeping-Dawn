@@ -1203,6 +1203,12 @@ std::vector<WorldInfo> WorldManager::listWorlds(const std::string& dir) const {
                     info.name = j.value("name", info.id);
                     info.seed = j.value("seed", 0);
                     info.version = j.value("version", 1);
+                    if (j.contains("created") && j["created"].is_number()) {
+                        info.createdAt = j["created"].get<int64_t>();
+                    }
+                    if (j.contains("lastPlayed") && j["lastPlayed"].is_number()) {
+                        info.lastPlayedAt = j["lastPlayed"].get<int64_t>();
+                    }
                 }
             }
             catch (...) {

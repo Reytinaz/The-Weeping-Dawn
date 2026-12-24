@@ -81,12 +81,14 @@ private:
     std::shared_ptr<Button> shadowsQualityBtn;
     std::shared_ptr<Toggle> vsyncToggle;
     std::shared_ptr<Button> cloudsQualityBtn;
+    std::shared_ptr<Button> giQualityBtn;
     std::shared_ptr<Button> fpsLimitBtn;
     std::shared_ptr<Slider> sensSlider;
     std::shared_ptr<Text> sensValueText;
     std::shared_ptr<Toggle> invertYToggle;
     std::shared_ptr<Toggle> freeCamToggle;
     std::shared_ptr<Toggle> hierarchyToggle;
+    std::shared_ptr<Toggle> wireframeToggle;
     std::shared_ptr<Text> settingsStatusText;
 
     // Pause screen widgets

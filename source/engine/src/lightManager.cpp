@@ -133,6 +133,34 @@ void LightManager::build(const std::vector<SourceLight*>& lights, const Vector3&
     numPointLights = static_cast<int>(spotBegin - localScratch.begin());
     numSpotLights = static_cast<int>(localScratch.end() - spotBegin);
 
+    pointShadowLights.clear();
+    spotShadowLights.clear();
+    constexpr float kMaxLocalShadowDistSq = 65.0f * 65.0f;
+    for (int i = 0; i < numPointLights && static_cast<int>(pointShadowLights.size()) < MAX_POINT_SHADOW_LIGHTS; ++i) {
+        const LocalCandidate& c = localScratch[static_cast<size_t>(i)];
+        if ((c.position - cameraPos).lengthSquared() > kMaxLocalShadowDistSq) continue;
+        ShadowLightEntry entry;
+        entry.light = c.light;
+        entry.gpuIndex = numDirLights + i;
+        entry.position = c.position;
+        entry.direction = c.direction;
+        entry.range = c.range;
+        pointShadowLights.push_back(entry);
+    }
+    for (int i = 0; i < numSpotLights && static_cast<int>(spotShadowLights.size()) < MAX_SPOT_SHADOW_LIGHTS; ++i) {
+        const int localIdx = numPointLights + i;
+        const LocalCandidate& c = localScratch[static_cast<size_t>(localIdx)];
+        if ((c.position - cameraPos).lengthSquared() > kMaxLocalShadowDistSq) continue;
+        ShadowLightEntry entry;
+        entry.light = c.light;
+        entry.gpuIndex = numDirLights + localIdx;
+        entry.position = c.position;
+        entry.direction = c.direction.lengthSquared() > 1e-8f ? c.direction.normalized() : Vector3(0.0f, -1.0f, 0.0f);
+        entry.range = c.range;
+        entry.outerCutOffDeg = std::clamp(std::max(c.light->cutOff, c.light->outerCutOff), 2.0f, 80.0f);
+        spotShadowLights.push_back(entry);
+    }
+
     mainDirectionalPresent = (numDirLights > 0);
     if (numDirLights > 0) {
         ambientColor = dirScratch[0]->color;

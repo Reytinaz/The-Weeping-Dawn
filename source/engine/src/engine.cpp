@@ -401,6 +401,8 @@ void Engine::applySettings() {
 	}
 	if (renderer) {
 		renderer->setShadowsQuality(usrSettings.shadowsQuality);
+		renderer->setGIQuality(usrSettings.giQuality);
+		renderer->setWireframe(debugEnabled && usrSettings.wireframeRendering);
 		if (renderer->camera) {
 			renderer->camera->fov = degToRad(usrSettings.fov);
 			if (debugEnabled && usrSettings.freeCameraEnabled) {
@@ -501,6 +503,7 @@ void Engine::render() {
 		}
 		auto objects = scene.collect3DObjects();
 		auto lights = scene.collectLights();
+		renderer->setWireframe(debugEnabled && usrSettings.wireframeRendering);
 		renderer->render(objects, lights, usrSettings.view_distance, usrSettings.gamma);
 		currentDimension->renderSkybox(renderer->camera);
 		if (debugEnabled) {

@@ -12,10 +12,12 @@ struct GameSettings {
     bool invert_y = false;
     int shadowsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
     int cloudsQuality = 2; // 0 = off, 1 = low, 2 = medium, 3 = high
+    int giQuality = 1; // 0 = off, 1 = low, 2 = medium, 3 = high
     bool vsync = true;
     int fpsLimit = 60; // 0 = unlimited
     bool showHieararchy = false;
     bool freeCameraEnabled = false;
+    bool wireframeRendering = false;
 
     void clamp();
     void resetDefaults();

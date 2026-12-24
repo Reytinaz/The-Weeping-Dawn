@@ -41,6 +41,7 @@ public:
     void setUniform(const std::string& name, const Matrix4& mat) const;
     void setUniformTranspose(const std::string& name, const Matrix4& mat) const;
     void setUniform(const std::string& name, float x, float y, float z) const;
+    void setUniform(const std::string& name, float x, float y, float z, float w) const;
 
     unsigned int getProgramID() const { return programID; }
 };

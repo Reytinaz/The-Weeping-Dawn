@@ -24,6 +24,8 @@ struct WorldInfo {
     std::string path;
     int seed = 0;
     int version = 1;
+    int64_t createdAt = 0;
+    int64_t lastPlayedAt = 0;
 };
 
 class WorldManager {

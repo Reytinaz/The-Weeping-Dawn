@@ -255,3 +255,8 @@ void Shader::setUniform(const std::string& name, float x, float y, float z) cons
     int loc = getUniformLocation(name);
     if (loc != -1) glUniform3f(loc, x, y, z);
 }
+
+void Shader::setUniform(const std::string& name, float x, float y, float z, float w) const {
+    int loc = getUniformLocation(name);
+    if (loc != -1) glUniform4f(loc, x, y, z, w);
+}

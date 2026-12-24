@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <iomanip>
 #include <random>
@@ -184,6 +185,20 @@ std::string formatQualityLevel(int quality) {
     case 3: return "HIGH";
     default: return "MEDIUM";
     }
+}
+
+std::string formatTimestamp(int64_t epochSec) {
+    if (epochSec <= 0) return "Unknown";
+    std::time_t raw = static_cast<std::time_t>(epochSec);
+    std::tm tmBuf{};
+#ifdef _WIN32
+    if (localtime_s(&tmBuf, &raw) != 0) return "Unknown";
+#else
+    if (!localtime_r(&raw, &tmBuf)) return "Unknown";
+#endif
+    std::ostringstream oss;
+    oss << std::put_time(&tmBuf, "%Y-%m-%d %H:%M");
+    return oss.str();
 }
 } // namespace
 
@@ -402,47 +417,54 @@ void GameUI::buildSettingsMenu() {
 
     // Left column: Graphics
     auto gfxCard = makePanel(panel, "GraphicsCard", { 0.04f, 0.18f }, { 0.44f, 0.68f }, 11, Theme::CardBg, Theme::BorderSubtle, 1.0f);
-    makeLabel(gfxCard, "Heading", font, "GRAPHICS", 13, { 0.06f, 0.045f }, { 0.88f, 0.045f }, 12, Theme::AccentText);
+    makeLabel(gfxCard, "Heading", font, "GRAPHICS", 13, { 0.06f, 0.04f }, { 0.88f, 0.04f }, 12, Theme::AccentText);
 
-    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.105f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
+    addSliderRow(gfxCard, "ViewDist", "View Distance", 0.092f, 0.25f, 1.50f, engine.usrSettings.view_distance, 0.05f,
                  viewDistSlider, viewDistValueText, [this](float v) {
         engine.usrSettings.view_distance = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Fov", "Field of View", 0.235f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
+    addSliderRow(gfxCard, "Fov", "Field of View", 0.208f, 45.0f, 100.0f, engine.usrSettings.fov, 1.0f,
                  fovSlider, fovValueText, [this](float v) {
         engine.usrSettings.fov = v;
         applyAndFormatSettings();
     });
 
-    addSliderRow(gfxCard, "Gamma", "Gamma", 0.365f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
+    addSliderRow(gfxCard, "Gamma", "Gamma", 0.324f, 0.60f, 2.20f, engine.usrSettings.gamma, 0.05f,
                  gammaSlider, gammaValueText, [this](float v) {
         engine.usrSettings.gamma = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "ShadowsQualityLbl", font, "Shadows Quality", 16, { 0.06f, 0.502f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
-    shadowsQualityBtn = makeButton(gfxCard, "ShadowsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.505f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "ShadowsQualityLbl", font, "Shadows Quality", 15, { 0.06f, 0.452f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
+    shadowsQualityBtn = makeButton(gfxCard, "ShadowsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.454f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
     shadowsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         engine.usrSettings.shadowsQuality = (engine.usrSettings.shadowsQuality + 1) % 4;
         applyAndFormatSettings();
     };
 
-    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 16, { 0.06f, 0.605f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
-    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.608f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "CloudsQualityLbl", font, "Clouds Quality", 15, { 0.06f, 0.542f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
+    cloudsQualityBtn = makeButton(gfxCard, "CloudsQualityBtn", font, "MEDIUM", 14, { 0.62f, 0.544f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
     cloudsQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         engine.usrSettings.cloudsQuality = (engine.usrSettings.cloudsQuality + 1) % 4;
         applyAndFormatSettings();
     };
 
-    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.715f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
+    makeLabel(gfxCard, "GIQualityLbl", font, "Global Illumination", 15, { 0.06f, 0.632f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
+    giQualityBtn = makeButton(gfxCard, "GIQualityBtn", font, "LOW", 14, { 0.62f, 0.634f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
+    giQualityBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
+        engine.usrSettings.giQuality = (engine.usrSettings.giQuality + 1) % 4;
+        applyAndFormatSettings();
+    };
+
+    addToggleRow(gfxCard, "VSync", "Vertical Sync (VSync)", 0.728f, engine.usrSettings.vsync, vsyncToggle, [this](bool v) {
         engine.usrSettings.vsync = v;
         applyAndFormatSettings();
     });
 
-    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 16, { 0.06f, 0.818f }, { 0.56f, 0.072f }, 13, Theme::TextPrimary);
-    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.821f }, { 0.32f, 0.068f }, 14, ButtonVariant::Secondary);
+    makeLabel(gfxCard, "FpsLimitLbl", font, "Frame Rate Limit", 15, { 0.06f, 0.822f }, { 0.56f, 0.068f }, 13, Theme::TextPrimary);
+    fpsLimitBtn = makeButton(gfxCard, "FpsLimitBtn", font, "60 FPS", 14, { 0.62f, 0.824f }, { 0.32f, 0.064f }, 14, ButtonVariant::Secondary);
     fpsLimitBtn->onClick = [this](Engine&, std::shared_ptr<Button>&) {
         static constexpr int kPresets[] = { 30, 60, 120, 144, 0 };
         int nextIdx = 0;
@@ -458,37 +480,42 @@ void GameUI::buildSettingsMenu() {
 
     // Right column: Controls & Debug
     auto ctrlCard = makePanel(panel, "ControlsCard", { 0.52f, 0.18f }, { 0.44f, 0.68f }, 11, Theme::CardBg, Theme::BorderSubtle, 1.0f);
-    makeLabel(ctrlCard, "Heading", font, "CONTROLS & DEBUG", 13, { 0.06f, 0.045f }, { 0.88f, 0.045f }, 12, Theme::AccentText);
+    makeLabel(ctrlCard, "Heading", font, "CONTROLS & DEBUG", 13, { 0.06f, 0.04f }, { 0.88f, 0.04f }, 12, Theme::AccentText);
 
-    addSliderRow(ctrlCard, "Sens", "Mouse Sensitivity", 0.12f, 0.05f, 2.00f, engine.usrSettings.mouse_sensivity, 0.05f,
+    addSliderRow(ctrlCard, "Sens", "Mouse Sensitivity", 0.10f, 0.05f, 2.00f, engine.usrSettings.mouse_sensivity, 0.05f,
                  sensSlider, sensValueText, [this](float v) {
         engine.usrSettings.mouse_sensivity = v;
         applyAndFormatSettings();
     });
 
-    addToggleRow(ctrlCard, "InvertY", "Invert Y-Axis", 0.28f, engine.usrSettings.invert_y, invertYToggle, [this](bool v) {
+    addToggleRow(ctrlCard, "InvertY", "Invert Y-Axis", 0.25f, engine.usrSettings.invert_y, invertYToggle, [this](bool v) {
         engine.usrSettings.invert_y = v;
         applyAndFormatSettings();
     });
 
-    addToggleRow(ctrlCard, "FreeCam", "Free Camera in Debug (F5)", 0.39f, engine.usrSettings.freeCameraEnabled, freeCamToggle, [this](bool v) {
+    addToggleRow(ctrlCard, "FreeCam", "Free Camera in Debug (F5)", 0.345f, engine.usrSettings.freeCameraEnabled, freeCamToggle, [this](bool v) {
         engine.usrSettings.freeCameraEnabled = v;
         applyAndFormatSettings();
     });
 
-    addToggleRow(ctrlCard, "Hierarchy", "Show Scene Hierarchy (F5)", 0.50f, engine.usrSettings.showHieararchy, hierarchyToggle, [this](bool v) {
+    addToggleRow(ctrlCard, "Hierarchy", "Show Scene Hierarchy (F5)", 0.44f, engine.usrSettings.showHieararchy, hierarchyToggle, [this](bool v) {
         engine.usrSettings.showHieararchy = v;
         applyAndFormatSettings();
     });
 
-    auto keysBox = makePanel(ctrlCard, "KeysBox", { 0.06f, 0.63f }, { 0.88f, 0.30f }, 12, Theme::InsetBg, Theme::BorderSubtle, 1.0f);
-    makeLabel(keysBox, "KeysHeading", font, "KEYBINDS", 12, { 0.05f, 0.10f }, { 0.90f, 0.18f }, 13, Theme::AccentText);
+    addToggleRow(ctrlCard, "Wireframe", "Wireframe Rendering (F5)", 0.535f, engine.usrSettings.wireframeRendering, wireframeToggle, [this](bool v) {
+        engine.usrSettings.wireframeRendering = v;
+        applyAndFormatSettings();
+    });
+
+    auto keysBox = makePanel(ctrlCard, "KeysBox", { 0.06f, 0.645f }, { 0.88f, 0.295f }, 12, Theme::InsetBg, Theme::BorderSubtle, 1.0f);
+    makeLabel(keysBox, "KeysHeading", font, "KEYBINDS", 12, { 0.05f, 0.09f }, { 0.90f, 0.17f }, 13, Theme::AccentText);
     makeLabel(keysBox, "KeysCol1", font,
               "WASD        Move\nShift       Sprint\nCtrl        Crouch\nSpace       Jump", 13,
-              { 0.05f, 0.30f }, { 0.44f, 0.62f }, 13, Theme::TextSecondary, 1, 1);
+              { 0.05f, 0.29f }, { 0.44f, 0.63f }, 13, Theme::TextSecondary, 1, 1);
     makeLabel(keysBox, "KeysCol2", font,
               "R           Spawn Light\nZ           Unlock Cursor\nF5          Debug Overlay\nEsc         Pause / Back", 13,
-              { 0.51f, 0.30f }, { 0.44f, 0.62f }, 13, Theme::TextSecondary, 1, 1);
+              { 0.51f, 0.29f }, { 0.44f, 0.63f }, 13, Theme::TextSecondary, 1, 1);
 
     // Footer
     makePanel(panel, "FooterDivider", { 0.04f, 0.89f }, { 0.92f, 0.002f }, 12, Theme::BorderSubtle);
@@ -679,10 +706,17 @@ void GameUI::rebuildWorldsPage() {
         const float y = startY + static_cast<float>(i - startIdx) * (rowH + gapY);
 
         std::string rowLabel = info.name + "   |   Seed " + std::to_string(info.seed) + "   [v" + std::to_string(info.version) + "]";
-        auto rowBtn = makeButton(worldsListContainer, info.id, font, rowLabel, 16,
+        auto rowBtn = makeButton(worldsListContainer, info.id, font, rowLabel, 15,
                                  { padX, y }, { 1.0f - padX * 2.0f, rowH }, 14, ButtonVariant::Row, 1, 16.0f);
+        rowBtn->alignmentY = 1;
+        rowBtn->paddingY = 6.0f;
         rowBtn->selected = (info.id == engine.selectedWorld);
         rowBtn->shape->setOutlineThickness(rowBtn->selected ? 1.5f : 1.0f);
+
+        std::string timeSub = "Last Played: " + formatTimestamp(info.lastPlayedAt) +
+                              "   |   Last Created: " + formatTimestamp(info.createdAt);
+        makeLabel(rowBtn, info.id + "_Times", font, timeSub, 11,
+                  { 0.0f, 0.54f }, { 1.0f, 0.42f }, 15, Theme::TextMuted, 1, 3, 16.0f);
 
         rowBtn->onClick = [this, id = info.id](Engine&, std::shared_ptr<Button>&) {
             engine.selectedWorld = id;
@@ -720,8 +754,9 @@ void GameUI::updateSelectedWorldCard() {
     if (selectedWorldNameText) selectedWorldNameText->text->setString(selected->name);
     if (selectedWorldMetaText) {
         std::ostringstream meta;
-        meta << "Seed: " << selected->seed << "\n"
-             << "Format: v" << selected->version << (selected->version >= 2 ? " (Chunked)" : " (Legacy)") << "\n"
+        meta << "Seed: " << selected->seed << "  |  v" << selected->version << (selected->version >= 2 ? " (Chunked)" : " (Legacy)") << "\n"
+             << "Last Played: " << formatTimestamp(selected->lastPlayedAt) << "\n"
+             << "Last Created: " << formatTimestamp(selected->createdAt) << "\n"
              << "File: " << selected->id << ".json";
         selectedWorldMetaText->text->setString(meta.str());
     }
@@ -841,6 +876,9 @@ void GameUI::applyAndFormatSettings() {
     if (cloudsQualityBtn) {
         cloudsQualityBtn->text->setString(formatQualityLevel(s.cloudsQuality));
     }
+    if (giQualityBtn) {
+        giQualityBtn->text->setString(formatQualityLevel(s.giQuality));
+    }
     if (fpsLimitBtn) {
         fpsLimitBtn->text->setString(formatFpsLimit(s.fpsLimit, s.vsync));
         fpsLimitBtn->enabled = !s.vsync;
@@ -857,6 +895,7 @@ void GameUI::syncSettingsControls() {
     if (invertYToggle) invertYToggle->setChecked(s.invert_y, false);
     if (freeCamToggle) freeCamToggle->setChecked(s.freeCameraEnabled, false);
     if (hierarchyToggle) hierarchyToggle->setChecked(s.showHieararchy, false);
+    if (wireframeToggle) wireframeToggle->setChecked(s.wireframeRendering, false);
     applyAndFormatSettings();
 }
 

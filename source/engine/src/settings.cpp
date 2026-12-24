@@ -14,6 +14,7 @@ void GameSettings::clamp() {
     texuresSize = std::clamp(texuresSize, 0.1f, 2.0f);
     shadowsQuality = std::clamp(shadowsQuality, 0, 3);
     cloudsQuality = std::clamp(cloudsQuality, 0, 3);
+    giQuality = std::clamp(giQuality, 0, 3);
     if (fpsLimit < 0) fpsLimit = 0;
     if (fpsLimit > 360) fpsLimit = 360;
 }
@@ -49,10 +50,12 @@ bool GameSettings::load(const std::string& path) {
             shadowsQuality = j.value("shadowsEnabled", true) ? 2 : 0;
         }
         cloudsQuality = j.value("cloudsQuality", cloudsQuality);
+        giQuality = j.value("giQuality", giQuality);
         vsync = j.value("vsync", vsync);
         fpsLimit = j.value("fpsLimit", fpsLimit);
         showHieararchy = j.value("showHieararchy", showHieararchy);
         freeCameraEnabled = j.value("freeCameraEnabled", freeCameraEnabled);
+        wireframeRendering = j.value("wireframeRendering", wireframeRendering);
         clamp();
         return true;
     }
@@ -81,10 +84,12 @@ bool GameSettings::save(const std::string& path) const {
     j["invert_y"] = sanitized.invert_y;
     j["shadowsQuality"] = sanitized.shadowsQuality;
     j["cloudsQuality"] = sanitized.cloudsQuality;
+    j["giQuality"] = sanitized.giQuality;
     j["vsync"] = sanitized.vsync;
     j["fpsLimit"] = sanitized.fpsLimit;
     j["showHieararchy"] = sanitized.showHieararchy;
     j["freeCameraEnabled"] = sanitized.freeCameraEnabled;
+    j["wireframeRendering"] = sanitized.wireframeRendering;
 
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file.is_open()) {

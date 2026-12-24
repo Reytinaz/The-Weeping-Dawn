@@ -10,6 +10,10 @@ std::string buildCascadeDebugVertexShader();
 std::string buildCascadeDebugFragmentShader();
 std::string buildMaskVertexShader();
 std::string buildMaskFragmentShader();
+std::string buildLocalDepthVertexShader();
+std::string buildLocalDepthFragmentShader();
+std::string buildCompositeVertexShader();
+std::string buildCompositeFragmentShader();
 }
 
 #endif
