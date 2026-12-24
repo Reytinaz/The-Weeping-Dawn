@@ -505,7 +505,9 @@ void Engine::render() {
 		auto lights = scene.collectLights();
 		renderer->setWireframe(debugEnabled && usrSettings.wireframeRendering);
 		renderer->render(objects, lights, usrSettings.view_distance, usrSettings.gamma);
-		currentDimension->renderSkybox(renderer->camera);
+		if (!renderer->wasSkyboxRendered()) {
+			currentDimension->renderSkybox(renderer->camera);
+		}
 		if (debugEnabled) {
 			for (const auto& obj : objects) {
 				renderBoundingBox(obj, *renderer->camera);

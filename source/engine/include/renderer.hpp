@@ -17,6 +17,7 @@ private:
     bool depthShaderLoaded = false;
     bool debugEnabled = false;
     bool wireframeEnabled = false;
+    bool skyboxRenderedInPass = false;
     int shadowsQuality = 2;
     int giQuality = 1;
     int width = 1280;
@@ -87,6 +88,7 @@ public:
     void setDebug(bool b);
     void setWireframe(bool b) { wireframeEnabled = b; }
     bool isWireframe() const { return wireframeEnabled; }
+    bool wasSkyboxRendered() const { return skyboxRenderedInPass; }
     void setGIQuality(int quality);
     int getGIQuality() const { return giQuality; }
     void setShadowsQuality(int quality);

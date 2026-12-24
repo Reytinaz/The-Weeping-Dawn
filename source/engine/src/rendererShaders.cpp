@@ -663,14 +663,15 @@ std::string buildCompositeFragmentShader() {
         void main() {
             vec4 baseSample = texture(sceneColor, vUV);
             float rawDepth = texture(sceneDepth, vUV).r;
-            gl_FragDepth = rawDepth;
+            vec3 P = reconstructViewPos(vUV, rawDepth);
+            vec3 dPdx = dFdx(P);
+            vec3 dPdy = dFdy(P);
 
             if (rawDepth >= 0.999999) {
                 FragColor = baseSample;
                 return;
             }
 
-            vec3 P = reconstructViewPos(vUV, rawDepth);
             float viewDist = -P.z;
 
             // Fade AO and SSGI smoothly away well before the far fog horizon.
@@ -680,8 +681,6 @@ std::string buildCompositeFragmentShader() {
                 return;
             }
 
-            vec3 dPdx = dFdx(P);
-            vec3 dPdy = dFdy(P);
             vec3 N = cross(dPdx, dPdy);
             float nLen = length(N);
             if (nLen <= 1e-6) {

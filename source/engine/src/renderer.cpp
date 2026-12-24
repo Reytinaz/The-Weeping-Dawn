@@ -121,6 +121,7 @@ void Renderer::initSceneFramebuffer() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
 
     glBindFramebuffer(GL_FRAMEBUFFER, sceneFBO);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneColorTex, 0);
@@ -343,11 +344,11 @@ void Renderer::renderCompositePass(float fogStart, float fogEnd) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
+    glDisable(GL_SCISSOR_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_ALWAYS);
-    glDepthMask(GL_TRUE);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
 
     compositeShader.use();
     glActiveTexture(GL_TEXTURE0);
@@ -370,7 +371,9 @@ void Renderer::renderCompositePass(float fogStart, float fogEnd) {
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
 
+    glDepthMask(GL_TRUE);
     glDepthFunc(GL_LESS);
+    glEnable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glActiveTexture(GL_TEXTURE0);
@@ -546,6 +549,7 @@ void Renderer::renderTerrain() {
 }
 
 void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, const std::vector<std::shared_ptr<SourceLight>>& lights, float viewDistance, float gamma) {
+    skyboxRenderedInPass = false;
     if (!shader || !shadowMap || !camera || !postProcess || !currentDimension) return;
 
     std::shared_ptr<SourceLight> globalLight;
@@ -704,6 +708,8 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     }
 
     if (useComposite) {
+        currentDimension->renderSkybox(camera);
+        skyboxRenderedInPass = true;
         renderCompositePass(fogStart, fogEnd);
     }
 
