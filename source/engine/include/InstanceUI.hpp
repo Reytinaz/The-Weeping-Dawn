@@ -56,6 +56,11 @@ public:
     virtual bool isCapturingMouse() const { return false; }
 
     static void alignTextInRect(sf::Text& text, const sf::FloatRect& rect, int alignmentX, int alignmentY, float padX = -1.0f, float padY = -1.0f);
+    static void beginUI(sf::RenderWindow& window);
+    static void endUI(sf::RenderWindow& window);
+    static void shutdownUI();
+    static void drawRect(sf::RenderWindow& window, const sf::RectangleShape& rect);
+    static void drawText(sf::RenderWindow& window, const sf::Text& text);
 };
 
 #endif

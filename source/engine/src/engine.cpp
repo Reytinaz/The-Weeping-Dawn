@@ -8,6 +8,18 @@
 #ifdef _WIN32
 	#include <basetsd.h>
 	#include <processthreadsapi.h>
+#elif defined(__linux__)
+	#include <cstdint>
+	#include <fstream>
+	#include <pthread.h>
+	#include <unistd.h>
+#elif defined(__APPLE__)
+	#include <climits>
+	#include <cstdint>
+	#include <mach-o/dyld.h>
+	#include <mach/mach.h>
+	#include <pthread.h>
+	#include <vector>
 #endif
 
 #ifndef M_PI
@@ -37,8 +49,103 @@
 	}
 #endif
 
+namespace {
+struct DebugBoxRenderer {
+	bool initialized = false;
+	bool failed = false;
+	GLuint program = 0;
+	GLuint vao = 0;
+	GLuint vbo = 0;
+	GLint locView = -1;
+	GLint locProj = -1;
+	GLint locColor = -1;
+};
+
+DebugBoxRenderer g_debugBox;
+
+GLuint compileDebugShader(GLenum type, const char* src) {
+	GLuint s = glCreateShader(type);
+	glShaderSource(s, 1, &src, nullptr);
+	glCompileShader(s);
+	GLint ok = 0;
+	glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		glDeleteShader(s);
+		return 0;
+	}
+	return s;
+}
+
+bool ensureDebugBoxInit() {
+	if (g_debugBox.initialized) return true;
+	if (g_debugBox.failed) return false;
+
+	const char* vsSrc = R"(#version 330 core
+layout (location = 0) in vec3 aPos;
+uniform mat4 uView;
+uniform mat4 uProj;
+void main() {
+	gl_Position = uProj * uView * vec4(aPos, 1.0);
+}
+)";
+	const char* fsSrc = R"(#version 330 core
+uniform vec3 uColor;
+out vec4 FragColor;
+void main() {
+	FragColor = vec4(uColor, 1.0);
+}
+)";
+	GLuint vs = compileDebugShader(GL_VERTEX_SHADER, vsSrc);
+	GLuint fs = compileDebugShader(GL_FRAGMENT_SHADER, fsSrc);
+	if (!vs || !fs) {
+		if (vs) glDeleteShader(vs);
+		if (fs) glDeleteShader(fs);
+		g_debugBox.failed = true;
+		return false;
+	}
+	g_debugBox.program = glCreateProgram();
+	glAttachShader(g_debugBox.program, vs);
+	glAttachShader(g_debugBox.program, fs);
+	glLinkProgram(g_debugBox.program);
+	glDeleteShader(vs);
+	glDeleteShader(fs);
+
+	GLint ok = 0;
+	glGetProgramiv(g_debugBox.program, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		glDeleteProgram(g_debugBox.program);
+		g_debugBox.program = 0;
+		g_debugBox.failed = true;
+		return false;
+	}
+
+	g_debugBox.locView = glGetUniformLocation(g_debugBox.program, "uView");
+	g_debugBox.locProj = glGetUniformLocation(g_debugBox.program, "uProj");
+	g_debugBox.locColor = glGetUniformLocation(g_debugBox.program, "uColor");
+
+	glGenVertexArrays(1, &g_debugBox.vao);
+	glGenBuffers(1, &g_debugBox.vbo);
+	glBindVertexArray(g_debugBox.vao);
+	glBindBuffer(GL_ARRAY_BUFFER, g_debugBox.vbo);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+	glBindVertexArray(0);
+
+	g_debugBox.initialized = true;
+	return true;
+}
+
+void shutdownDebugBoxRenderer() {
+	if (g_debugBox.vbo) { glDeleteBuffers(1, &g_debugBox.vbo); g_debugBox.vbo = 0; }
+	if (g_debugBox.vao) { glDeleteVertexArrays(1, &g_debugBox.vao); g_debugBox.vao = 0; }
+	if (g_debugBox.program) { glDeleteProgram(g_debugBox.program); g_debugBox.program = 0; }
+	g_debugBox.initialized = false;
+	g_debugBox.failed = false;
+}
+} // namespace
+
 static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera& camera) {
-	if (!obj) return;
+	if (!obj || !ensureDebugBoxInit()) return;
 
 	Matrix4 view = camera.getViewMatrix();
 	Matrix4 proj = camera.getProjectionMatrix();
@@ -70,48 +177,51 @@ static void renderBoundingBox(const std::shared_ptr<Object3D>& obj, const Camera
 		{0,4}, {1,5}, {2,6}, {3,7}
 	};
 
-	GLboolean depthTestEnabled = GL_TRUE;
-	glGetBooleanv(GL_DEPTH_TEST, &depthTestEnabled);
+	float lineVerts[24 * 3];
+	for (int i = 0; i < 12; ++i) {
+		const Vector3& a = worldCorners[edges[i][0]];
+		const Vector3& b = worldCorners[edges[i][1]];
+		lineVerts[i * 6 + 0] = a.x;
+		lineVerts[i * 6 + 1] = a.y;
+		lineVerts[i * 6 + 2] = a.z;
+		lineVerts[i * 6 + 3] = b.x;
+		lineVerts[i * 6 + 4] = b.y;
+		lineVerts[i * 6 + 5] = b.z;
+	}
+
+	GLboolean depthTestEnabled = glIsEnabled(GL_DEPTH_TEST);
 	GLint prevProgram = 0;
+	GLint prevVao = 0;
+	GLint prevVbo = 0;
 	glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-
-	glUseProgram(0);
-	glMatrixMode(GL_PROJECTION);
-	glPushMatrix();
-	glLoadMatrixf(proj.ptr());
-
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadMatrixf(view.ptr());
+	glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
 
 	glDisable(GL_DEPTH_TEST);
+	glUseProgram(g_debugBox.program);
+	glUniformMatrix4fv(g_debugBox.locView, 1, GL_FALSE, view.ptr());
+	glUniformMatrix4fv(g_debugBox.locProj, 1, GL_FALSE, proj.ptr());
+	if (obj->isStatic) glUniform3f(g_debugBox.locColor, 0.35f, 0.75f, 1.0f);
+	else if (obj->isSleeping) glUniform3f(g_debugBox.locColor, 0.45f, 0.95f, 0.55f);
+	else glUniform3f(g_debugBox.locColor, 1.0f, 0.35f, 0.25f);
 
-	glBegin(GL_LINES);
-	if (obj->isStatic) glColor3f(0.35f, 0.75f, 1.0f);
-	else if (obj->isSleeping) glColor3f(0.45f, 0.95f, 0.55f);
-	else glColor3f(1.0f, 0.35f, 0.25f);
-	for (const auto& edge : edges) {
-		glVertex3f(worldCorners[edge[0]].x, worldCorners[edge[0]].y, worldCorners[edge[0]].z);
-		glVertex3f(worldCorners[edge[1]].x, worldCorners[edge[1]].y, worldCorners[edge[1]].z);
-	}
-	glEnd();
+	glBindVertexArray(g_debugBox.vao);
+	glBindBuffer(GL_ARRAY_BUFFER, g_debugBox.vbo);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(lineVerts), lineVerts, GL_STREAM_DRAW);
+	glDrawArrays(GL_LINES, 0, 24);
 
-	glPointSize(5.0f);
-	glBegin(GL_POINTS);
-	glColor3f(1.0f, 0.9f, 0.25f);
 	Vector3 centerFromMatrix = transform * Vector3(0.0f, 0.0f, 0.0f);
-	glVertex3f(centerFromMatrix.x, centerFromMatrix.y, centerFromMatrix.z);
-	glEnd();
+	const float centerVert[3] = { centerFromMatrix.x, centerFromMatrix.y, centerFromMatrix.z };
+	glUniform3f(g_debugBox.locColor, 1.0f, 0.9f, 0.25f);
+	glPointSize(5.0f);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(centerVert), centerVert, GL_STREAM_DRAW);
+	glDrawArrays(GL_POINTS, 0, 1);
 
 	if (depthTestEnabled) glEnable(GL_DEPTH_TEST);
 	else glDisable(GL_DEPTH_TEST);
-
-	glPopMatrix();
-	glMatrixMode(GL_PROJECTION);
-	glPopMatrix();
-	glMatrixMode(GL_MODELVIEW);
-
-	if (prevProgram) glUseProgram(static_cast<GLuint>(prevProgram));
+	glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
+	glBindVertexArray(static_cast<GLuint>(prevVao));
+	glUseProgram(static_cast<GLuint>(prevProgram));
 }
 
 void Engine::initVariables() {
@@ -125,6 +235,9 @@ void Engine::initVariables() {
 	contSettings.antiAliasingLevel = 2;
 	contSettings.majorVersion = 3;
 	contSettings.minorVersion = 3;
+	#ifdef __APPLE__
+		contSettings.attributeFlags = sf::ContextSettings::Core;
+	#endif
 
 	usrSettings.resetDefaults();
 	usrSettings.load();
@@ -202,6 +315,7 @@ void Engine::initOpenGL() const {
 		return;
 	}
 	std::cout << "GLAD initialized successfully" << std::endl;
+	while (glGetError() != GL_NO_ERROR) {}
 	const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
 	std::cout << "OpenGL Version: " << (version ? version : "NULL") << std::endl;
 	if (!renderer->init()) {
@@ -261,6 +375,8 @@ Engine::~Engine() {
 	delete renderer;
 	renderer = nullptr;
 	uiFont = sf::Font{};
+	InstanceUI::shutdownUI();
+	shutdownDebugBoxRenderer();
 	#ifdef _WIN32
 		if (window) {
 			HWND hwnd = window->getNativeHandle();
@@ -393,13 +509,12 @@ void Engine::render() {
 			}
 		}
 	}
-	window->pushGLStates();
-	window->resetGLStates();
+	InstanceUI::beginUI(*window);
 	scene.renderInterface(*window);
 	if (debugEnabled && usrSettings.showHieararchy && !inMenu) {
 		renderHierarchy();
 	}
-	window->popGLStates();
+	InstanceUI::endUI(*window);
 	window->display();
 }
 
@@ -553,14 +668,27 @@ std::filesystem::path Engine::getExecutablePath() {
 		wchar_t buffer[MAX_PATH];
 		GetModuleFileNameW(NULL, buffer, MAX_PATH);
 		return std::filesystem::path(buffer).parent_path();
-	#elif __linux__
-		return std::filesystem::canonical("/proc/self/exe").parent_path();
-	#elif __APPLE__
-		char path[PATH_MAX];
-		uint32_t size = sizeof(path);
-		if (_NSGetExecutablePath(path, &size) == 0) {
-			return std::filesystem::path(path).parent_path();
+	#elif defined(__linux__)
+		std::error_code ec;
+		auto exePath = std::filesystem::canonical("/proc/self/exe", ec);
+		if (!ec) {
+			return exePath.parent_path();
 		}
+	#elif defined(__APPLE__)
+		uint32_t size = PATH_MAX;
+		std::vector<char> path(size, '\0');
+		if (_NSGetExecutablePath(path.data(), &size) != 0) {
+			path.resize(size, '\0');
+			if (_NSGetExecutablePath(path.data(), &size) != 0) {
+				return std::filesystem::current_path();
+			}
+		}
+		std::error_code ec;
+		auto exePath = std::filesystem::weakly_canonical(path.data(), ec);
+		if (!ec) {
+			return exePath.parent_path();
+		}
+		return std::filesystem::path(path.data()).parent_path();
 	#endif
 	return std::filesystem::current_path();
 }
@@ -790,14 +918,14 @@ void Engine::renderHierarchy() {
 	background.setOutlineColor(sf::Color(78, 70, 102, 220));
 	background.setOutlineThickness(1.0f);
 	background.setPosition(sf::Vector2f(startX - 12.0f, 0.0f));
-	window->draw(background);
+	InstanceUI::drawRect(*window, background);
 
 	if (!fontLoaded) return;
 
 	sf::Text title(font, "SCENE HIERARCHY", 15);
 	title.setFillColor(sf::Color(198, 162, 252));
 	title.setPosition(sf::Vector2f(startX, startY));
-	window->draw(title);
+	InstanceUI::drawText(*window, title);
 	startY += lineHeight + 8.0f;
 
 	std::function<void(std::shared_ptr<Instance>, int depth)> drawNode =
@@ -811,7 +939,7 @@ void Engine::renderHierarchy() {
 		text.setFillColor(node->visible ? sf::Color(228, 224, 234) : sf::Color(126, 120, 140));
 		text.setPosition(sf::Vector2f(startX + static_cast<float>(depth) * indent, startY));
 		startY += lineHeight;
-		window->draw(text);
+		InstanceUI::drawText(*window, text);
 
 		for (const auto& child : node->children) {
 			drawNode(child, depth + 1);
@@ -960,6 +1088,38 @@ size_t Engine::getAvailableStackSpace() {
 			return 0;
 		}
 		return currentStackPtr - lowLimit;
+	#elif defined(__linux__)
+		pthread_attr_t attr;
+		if (pthread_getattr_np(pthread_self(), &attr) != 0) {
+			return 0;
+		}
+		void* stackAddr = nullptr;
+		size_t stackSize = 0;
+		const int rc = pthread_attr_getstack(&attr, &stackAddr, &stackSize);
+		pthread_attr_destroy(&attr);
+		if (rc != 0) {
+			return 0;
+		}
+		int stackVar = 0;
+		const uintptr_t low = reinterpret_cast<uintptr_t>(stackAddr);
+		const uintptr_t high = low + stackSize;
+		const uintptr_t cur = reinterpret_cast<uintptr_t>(&stackVar);
+		if (cur < low || cur > high) {
+			return 0;
+		}
+		return static_cast<size_t>(cur - low);
+	#elif defined(__APPLE__)
+		pthread_t self = pthread_self();
+		void* stackTop = pthread_get_stackaddr_np(self);
+		const size_t stackSize = pthread_get_stacksize_np(self);
+		int stackVar = 0;
+		const uintptr_t high = reinterpret_cast<uintptr_t>(stackTop);
+		const uintptr_t low = (high >= stackSize) ? (high - stackSize) : 0;
+		const uintptr_t cur = reinterpret_cast<uintptr_t>(&stackVar);
+		if (cur < low || cur > high) {
+			return 0;
+		}
+		return static_cast<size_t>(cur - low);
 	#else
 		return 0;
 	#endif
@@ -970,6 +1130,22 @@ size_t Engine::getMemoryUsageBytes() const {
 		PROCESS_MEMORY_COUNTERS pmc;
 		if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
 			return pmc.WorkingSetSize;
+		}
+		return 0;
+	#elif defined(__linux__)
+		std::ifstream statm("/proc/self/statm");
+		if (!statm.is_open()) return 0;
+		size_t totalPages = 0;
+		size_t residentPages = 0;
+		if (!(statm >> totalPages >> residentPages)) return 0;
+		const long pageSize = sysconf(_SC_PAGESIZE);
+		return (pageSize > 0) ? (residentPages * static_cast<size_t>(pageSize)) : 0;
+	#elif defined(__APPLE__)
+		mach_task_basic_info info;
+		mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+		if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+			reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+			return static_cast<size_t>(info.resident_size);
 		}
 		return 0;
 	#else

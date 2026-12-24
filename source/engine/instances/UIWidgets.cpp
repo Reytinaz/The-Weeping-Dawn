@@ -97,13 +97,13 @@ void Slider::render(sf::RenderWindow& window) {
     track.setFillColor(trackColor);
     track.setOutlineColor(borderColor);
     track.setOutlineThickness(1.0f);
-    window.draw(track);
+    InstanceUI::drawRect(window, track);
 
     if (t > 0.0f) {
         sf::RectangleShape fill(sf::Vector2f(trackWidth * t, trackH));
         fill.setPosition(sf::Vector2f(trackLeft, trackTop));
         fill.setFillColor(fillColor);
-        window.draw(fill);
+        InstanceUI::drawRect(window, fill);
     }
 
     sf::RectangleShape knob(sf::Vector2f(knobW, knobH));
@@ -114,7 +114,7 @@ void Slider::render(sf::RenderWindow& window) {
     knob.setFillColor((hovered || dragging) ? knobHoverColor : knobColor);
     knob.setOutlineColor(sf::Color(22, 20, 30, 220));
     knob.setOutlineThickness(1.0f);
-    window.draw(knob);
+    InstanceUI::drawRect(window, knob);
 }
 
 // ==================== Toggle ====================
@@ -166,7 +166,7 @@ void Toggle::render(sf::RenderWindow& window) {
     bg.setFillColor(checked ? onColor : offColor);
     bg.setOutlineColor(hovered ? hoverBorderColor : borderColor);
     bg.setOutlineThickness(1.0f);
-    window.draw(bg);
+    InstanceUI::drawRect(window, bg);
 
     const float pad = 3.0f;
     const float knobSize = std::max(h - pad * 2.0f, 8.0f);
@@ -177,7 +177,7 @@ void Toggle::render(sf::RenderWindow& window) {
     sf::RectangleShape knob(sf::Vector2f(knobSize, knobSize));
     knob.setPosition(sf::Vector2f(knobX, boxRect.position.y + pad));
     knob.setFillColor(knobColor);
-    window.draw(knob);
+    InstanceUI::drawRect(window, knob);
 
     sf::FloatRect textRect = boxRect;
     if (checked) {
@@ -191,7 +191,7 @@ void Toggle::render(sf::RenderWindow& window) {
     label.setCharacterSize(static_cast<unsigned int>(std::clamp(h * 0.48f, 11.0f, 16.0f)));
     label.setFillColor(checked ? sf::Color(248, 244, 255) : sf::Color(180, 174, 198));
     alignTextInRect(label, textRect, 3, 3, 0.0f, 0.0f);
-    window.draw(label);
+    InstanceUI::drawText(window, label);
 }
 
 // ==================== TextInput ====================
@@ -296,7 +296,7 @@ void TextInput::render(sf::RenderWindow& window) {
     bg.setFillColor(focused ? focusBackgroundColor : backgroundColor);
     bg.setOutlineColor(focused ? focusBorderColor : (hovered ? sf::Color(126, 118, 152, 240) : borderColor));
     bg.setOutlineThickness(focused ? 1.5f : 1.0f);
-    window.draw(bg);
+    InstanceUI::drawRect(window, bg);
 
     const float padX = 10.0f;
     const float maxTextWidth = std::max(rect.size.x - padX * 2.0f - 4.0f, 8.0f);
@@ -312,7 +312,7 @@ void TextInput::render(sf::RenderWindow& window) {
     }
 
     alignTextInRect(displayText, rect, 1, 3, padX, 0.0f);
-    window.draw(displayText);
+    InstanceUI::drawText(window, displayText);
 
     if (focused) {
         const float blink = std::fmod(caretClock.getElapsedTime().asSeconds(), 1.0f);
@@ -332,7 +332,7 @@ void TextInput::render(sf::RenderWindow& window) {
                 rect.position.y + (rect.size.y - caret.getSize().y) * 0.5f
             ));
             caret.setFillColor(caretColor);
-            window.draw(caret);
+            InstanceUI::drawRect(window, caret);
         }
     }
 }

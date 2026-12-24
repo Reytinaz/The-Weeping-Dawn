@@ -16,5 +16,5 @@ void Frame::render(sf::RenderWindow& window) {
     sf::FloatRect rect = getAbsoluteRect(static_cast<sf::Vector2f>(window.getSize()));
     shape->setSize(rect.size);
     shape->setPosition(rect.position);
-    window.draw(*shape);
+    InstanceUI::drawRect(window, *shape);
 }

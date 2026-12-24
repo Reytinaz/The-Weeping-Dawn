@@ -83,36 +83,6 @@ Matrix4 Matrix4::perspective(float fov, float aspect, float near, float far) {
     return m;
 }
 
-/*
-Matrix4 Matrix4::lookAt(const Vector3& eye, const Vector3& target, const Vector3& up) {
-    
-    Vector3 forward = (target - eye).normalized();
-    Vector3 right = up.cross(forward).normalized();
-    Vector3 newUp = forward.cross(right).normalized();
-
-    Matrix4 m;
-    m.data[0] = right.x;   m.data[4] = right.y;   m.data[8] = right.z;   m.data[12] = -right.dot(eye);
-    m.data[1] = newUp.x;   m.data[5] = newUp.y;   m.data[9] = newUp.z;   m.data[13] = -newUp.dot(eye);
-    m.data[2] = forward.x; m.data[6] = forward.y; m.data[10] = forward.z; m.data[14] = -forward.dot(eye);
-    m.data[3] = 0;         m.data[7] = 0;         m.data[11] = 0;         m.data[15] = 1.0f;
-    return m;
-    
-
-    /*
-    Vector3 z = (eye - target).normalized();
-    Vector3 x = up.cross(z).normalized();
-    Vector3 y = z.cross(x);
-
-    Matrix4 m;
-    m.data[0] = x.x; m.data[4] = y.x; m.data[8] = z.x; m.data[12] = -x.dot(eye);
-    m.data[1] = x.y; m.data[5] = y.y; m.data[9] = z.y; m.data[13] = -y.dot(eye);
-    m.data[2] = x.z; m.data[6] = y.z; m.data[10] = z.z; m.data[14] = -z.dot(eye);
-    m.data[3] = 0;   m.data[7] = 0;   m.data[11] = 0;    m.data[15] = 1;
-    return m;
-    
-}
-*/
-
 Matrix4 Matrix4::lookAt(const Vector3& eye, const Vector3& target, const Vector3& up) {
     Vector3 z = (eye - target).normalized();
     Vector3 x = up.cross(z).normalized();

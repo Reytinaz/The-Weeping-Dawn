@@ -67,19 +67,27 @@ if(WIN32)
 elseif(APPLE)
     find_package(SFML 3 COMPONENTS Graphics Window System REQUIRED)
     find_package(OpenGL REQUIRED)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${SFML_INCLUDE_DIR} ${OPENGL_INCLUDE_DIR})
+    target_compile_definitions(${PROJECT_NAME} PRIVATE GL_SILENCE_DEPRECATION)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         SFML::Graphics SFML::Window SFML::System OpenGL::GL
-        "-framework OpenGL" "-framework IOKit" "-framework Cocoa"
+        "-framework IOKit" "-framework Cocoa" "-framework CoreFoundation"
+    )
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        BUILD_RPATH "@executable_path;@executable_path/lib;@executable_path/../Frameworks"
+        INSTALL_RPATH "@executable_path;@executable_path/lib;@executable_path/../Frameworks"
     )
 else()
     find_package(SFML 3 COMPONENTS Graphics Window System REQUIRED)
     find_package(OpenGL REQUIRED)
     find_package(X11 REQUIRED)
-    target_include_directories(${PROJECT_NAME} PRIVATE ${SFML_INCLUDE_DIR} ${OPENGL_INCLUDE_DIR})
+    find_package(Threads REQUIRED)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         SFML::Graphics SFML::Window SFML::System OpenGL::GL
-        ${X11_LIBRARIES} pthread
+        ${X11_LIBRARIES} Threads::Threads ${CMAKE_DL_LIBS}
+    )
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        BUILD_RPATH "$ORIGIN;$ORIGIN/lib"
+        INSTALL_RPATH "$ORIGIN;$ORIGIN/lib"
     )
 endif()
 

@@ -59,7 +59,7 @@ jobs:
     - name: Install Linux dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libx11-dev libharfbuzz-dev libfreetype6-dev libgl1-mesa-dev
+        sudo apt-get install -y libx11-dev libxrandr-dev libxcursor-dev libudev-dev libxi-dev libharfbuzz-dev libfreetype6-dev libgl1-mesa-dev
 
     - name: Configure CMake (Linux)
       run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DSFML_DIR="${{ github.workspace }}/sfml/lib/cmake/SFML"
@@ -68,7 +68,10 @@ jobs:
       run: cmake --build build --config Release
 
     - name: Prepare artifact
-      run: cp build/TheWeepingDawn .
+      run: |
+        cp build/TheWeepingDawn .
+        mkdir -p lib
+        cp -a ${{ github.workspace }}/sfml/lib/libsfml-*.so* lib/ 2>/dev/null || true
 
     - name: Upload Linux artifact
       uses: actions/upload-artifact@v4
@@ -77,3 +80,49 @@ jobs:
         path: |
           TheWeepingDawn
           assets/
+          lib/
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Cache SFML (macOS)
+      id: cache-sfml-macos
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.workspace }}/sfml
+        key: sfml-3.1.0-macos-clang-arm64
+
+    - name: Download SFML (macOS)
+      if: steps.cache-sfml-macos.outputs.cache-hit != 'true'
+      run: |
+        curl -fsSL -o SFML-3.1.0-macOS-clang-arm64.tar.gz https://www.sfml-dev.org/files/SFML-3.1.0-macOS-clang-arm64.tar.gz
+        mkdir -p ${{ github.workspace }}/sfml
+        tar -xzf SFML-3.1.0-macOS-clang-arm64.tar.gz -C ${{ github.workspace }}/sfml --strip-components=1
+
+    - name: Configure CMake (macOS)
+      run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DSFML_DIR="${{ github.workspace }}/sfml/lib/cmake/SFML"
+
+    - name: Build
+      run: cmake --build build --config Release
+
+    - name: Prepare artifact
+      run: |
+        cp build/TheWeepingDawn .
+        mkdir -p lib
+        cp -a ${{ github.workspace }}/sfml/lib/libsfml-*.dylib lib/ 2>/dev/null || true
+        if [ -d "${{ github.workspace }}/sfml/Frameworks" ]; then
+          cp -a ${{ github.workspace }}/sfml/Frameworks Frameworks
+        fi
+
+    - name: Upload macOS artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: TheWeepingDawn-macOS
+        path: |
+          TheWeepingDawn
+          assets/
+          lib/
+          Frameworks/

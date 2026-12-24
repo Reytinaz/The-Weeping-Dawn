@@ -42,6 +42,6 @@ void Text::render(sf::RenderWindow& window) {
 
     alignTextInRect(*text, rect, alignmentX, alignmentY, paddingX, paddingY);
 
-    window.draw(*shape);
-    window.draw(*text);
+    InstanceUI::drawRect(window, *shape);
+    InstanceUI::drawText(window, *text);
 }

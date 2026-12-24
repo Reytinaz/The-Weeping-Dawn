@@ -50,5 +50,5 @@ void Image::render(sf::RenderWindow& window) {
         }
     }
 
-    window.draw(*shape);
+    InstanceUI::drawRect(window, *shape);
 }

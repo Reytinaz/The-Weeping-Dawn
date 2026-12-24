@@ -142,8 +142,8 @@ void Button::render(sf::RenderWindow& window) {
 
     alignTextInRect(*text, rect, alignmentX, alignmentY, paddingX, paddingY);
 
-    window.draw(*shape);
-    window.draw(*text);
+    InstanceUI::drawRect(window, *shape);
+    InstanceUI::drawText(window, *text);
 }
 
 bool Button::contains(const sf::Vector2f& point, sf::RenderWindow& window) const {
