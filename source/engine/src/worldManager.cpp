@@ -499,6 +499,7 @@ static json biomeToJson(std::shared_ptr<Biome> biome) {
     j["name"] = biome->name;
     j["noiseParams"] = biomeNoiseParamsToJson(biome->noiseParams);
     j["debugColor"] = { biome->debugColor.x, biome->debugColor.y, biome->debugColor.z };
+    j["caveSpawnChance"] = biome->caveSpawnChance;
 
     if (biome->materialSet) {
         j["materialSet"] = materialSetToJson(biome->materialSet);
@@ -522,6 +523,7 @@ static std::shared_ptr<Biome> jsonToBiome(const json& j) {
     if (j.contains("debugColor") && j["debugColor"].is_array() && j["debugColor"].size() >= 3) {
         biome->debugColor = Vector3(j["debugColor"][0], j["debugColor"][1], j["debugColor"][2]);
     }
+    biome->caveSpawnChance = j.value("caveSpawnChance", -1.0f);
     if (j.contains("materialSet")) {
         biome->materialSet = jsonToMaterialSet(j["materialSet"]);
     }

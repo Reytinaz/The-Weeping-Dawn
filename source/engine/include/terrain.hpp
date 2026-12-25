@@ -50,6 +50,14 @@ struct CaveCapsule {
     Vector3 minB;
     Vector3 maxB;
     bool isPit = false;
+    bool isEntrance = false;
+};
+
+struct CaveEntranceInfo {
+    Vector3 mouthPos;
+    float mouthRadius = 5.0f;
+    float rimHeight = 0.0f;
+    int style = 0; // 0 = sloped walk-in, 1 = terraced sinkhole, 2 = vertical pit, 3 = hillside drift
 };
 
 class PerlinNoise {
@@ -173,6 +181,7 @@ private:
 
     bool m_hasCaves = false;
     std::vector<CaveCapsule> m_caveCapsules;
+    std::vector<CaveEntranceInfo> m_caveEntrances;
     std::vector<uint8_t> m_surfOpenCorner;
     std::vector<float> m_caveEntranceBlend;
     float m_caveMinY = 0.0f;
@@ -180,6 +189,7 @@ private:
 
     void clearCaves();
     float sampleUnblurredSurfaceHeight(float worldX, float worldZ) const;
+    float sampleBiomeCaveChanceAt(float worldX, float worldZ) const;
     float sampleSurfPaddedAt(float worldX, float worldZ) const;
     void resolveCaveMaterialIndices(int& outRockMat, int& outGroundMat) const;
 

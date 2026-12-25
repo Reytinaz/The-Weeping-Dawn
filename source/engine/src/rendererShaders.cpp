@@ -676,7 +676,8 @@ std::string buildMainFragmentShader(int maxCascades) {
             float fogRange = max(fogEnd - fogStart, 1e-4);
             float fogFactor = clamp((dist - fogStart) / fogRange, 0.0, 1.0);
             if (fogFactor > 0.002) {
-                vec3 fogColor = texture(skybox, incident).rgb * skyColor * mix(0.08, 1.0, skyVis);
+                float fogSkyVis = max(skyVis, smoothstep(10.0, 44.0, dist));
+                vec3 fogColor = texture(skybox, incident).rgb * skyColor * mix(0.16, 1.0, fogSkyVis);
                 finalColor = mix(finalColor, fogColor, fogFactor);
             }
 
