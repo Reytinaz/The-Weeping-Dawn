@@ -243,6 +243,7 @@ void Engine::initVariables() {
 	#endif
 
 	const auto desktop = sf::VideoMode::getDesktopMode();
+	ownedAudioManager = std::make_unique<AudioManager>();
 	renderer = new Renderer(static_cast<int>(desktop.size.x), static_cast<int>(desktop.size.y));
 	renderer->camera = std::make_shared<Camera>();
 }
@@ -371,7 +372,14 @@ Engine::~Engine() {
 	currentDimension.reset();
 	ownedChunkManager.reset();
 	ownedPhysics.reset();
+	if (ownedAudioManager) {
+		ownedAudioManager->clear();
+	}
+	ownedAudioManager.reset();
 	modelCache.clear();
+	if (renderer) {
+		renderer->getParticleSystem().clear();
+	}
 	delete renderer;
 	renderer = nullptr;
 	uiFont = sf::Font{};
@@ -489,6 +497,12 @@ void Engine::update() {
 			renderer->camera->position = character->position + character->cameraOffset;
 		}
 		renderer->camera->updateVectorsFromView();
+	}
+	if (!paused && renderer->camera) {
+		renderer->getParticleSystem().update(scene.collectParticleEmitters(), deltaTime, renderer->camera->position);
+	}
+	if (ownedAudioManager) {
+		ownedAudioManager->update(scene.collectSounds(), renderer->camera.get(), deltaTime, paused);
 	}
 	renderer->setDebug(debugEnabled);
 }
@@ -786,6 +800,14 @@ static bool tryGetInstanceWorldPos(const std::shared_ptr<Instance>& inst, Vector
 		outPos = srcLight->getWorldPosition();
 		return true;
 	}
+	if (auto emitter = std::dynamic_pointer_cast<ParticleEmitter>(inst)) {
+		outPos = emitter->getWorldPosition();
+		return true;
+	}
+	if (auto sound = std::dynamic_pointer_cast<Sound>(inst)) {
+		outPos = sound->getWorldPosition();
+		return true;
+	}
 	for (const auto& child : inst->children) {
 		if (tryGetInstanceWorldPos(child, outPos)) return true;
 	}
@@ -892,6 +914,16 @@ void Engine::unregisterInstance(std::shared_ptr<Instance> instance) {
 		if (auto obj = std::dynamic_pointer_cast<Object3D>(node)) {
 			if (currentDimension && currentDimension->physics) {
 				currentDimension->physics->removeObject(obj);
+			}
+		}
+		else if (auto emitter = std::dynamic_pointer_cast<ParticleEmitter>(node)) {
+			if (renderer) {
+				renderer->getParticleSystem().removeEmitter(emitter);
+			}
+		}
+		else if (auto sound = std::dynamic_pointer_cast<Sound>(node)) {
+			if (ownedAudioManager) {
+				ownedAudioManager->removeSound(sound);
 			}
 		}
 	}, true);
@@ -1043,6 +1075,12 @@ bool Engine::loadWorld(const std::string& filename) {
 
 void Engine::clearWorld() {
 	character.reset();
+	if (renderer) {
+		renderer->getParticleSystem().clear();
+	}
+	if (ownedAudioManager) {
+		ownedAudioManager->stopAll();
+	}
 	if (scene.workspace) {
 		scene.workspace->removeAll();
 	}
@@ -1173,6 +1211,14 @@ std::shared_ptr<Camera>& Engine::getMainCamera() {
 
 Renderer& Engine::getRenderer() {
 	return *renderer;
+}
+
+AudioManager& Engine::getAudioManager() {
+	return *ownedAudioManager;
+}
+
+ParticleSystem& Engine::getParticleSystem() {
+	return renderer->getParticleSystem();
 }
 
 void Engine::exit() {

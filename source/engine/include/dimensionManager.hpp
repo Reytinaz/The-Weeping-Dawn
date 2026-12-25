@@ -186,16 +186,44 @@ public:
         mergedMaterialSet = std::make_shared<MaterialSet>();
         mergedMaterialSet->name = "merged_biomes";
         mergedMaterialIndexMap.clear();
+        std::unordered_map<std::string, int> slotKeyToIndex;
+
+        auto makeSlotKey = [](const Material& mat) -> std::string {
+            std::string path = mat.texturePath;
+            for (char& c : path) {
+                if (c == '\\') c = '/';
+                else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            }
+            const int uvQ = static_cast<int>(std::lround(mat.uvScale * 100.0f));
+            const int rQ = static_cast<int>(std::lround(mat.color.x * 255.0f));
+            const int gQ = static_cast<int>(std::lround(mat.color.y * 255.0f));
+            const int bQ = static_cast<int>(std::lround(mat.color.z * 255.0f));
+            return path + "|" + std::to_string(uvQ) + "|" + std::to_string(rQ) + "," +
+                   std::to_string(gQ) + "," + std::to_string(bQ);
+        };
+
         for (const auto& b : biomes) {
             if (!b || !b->materialSet) continue;
             for (const auto& mat : b->materialSet->materials) {
-                std::string key = b->name + "|" + mat->name + "|" + mat->texturePath;
-                if (mergedMaterialIndexMap.find(key) == mergedMaterialIndexMap.end()) {
-                    auto copy = std::make_shared<Material>(*mat);
-                    mergedMaterialSet->materials.push_back(copy);
-                    int idx = static_cast<int>(mergedMaterialSet->materials.size() - 1);
-                    mergedMaterialIndexMap[key] = idx;
+                if (!mat) continue;
+                const std::string key = b->name + "|" + mat->name + "|" + mat->texturePath;
+                if (mergedMaterialIndexMap.find(key) != mergedMaterialIndexMap.end()) continue;
+
+                const std::string slotKey = makeSlotKey(*mat);
+                auto slotIt = slotKeyToIndex.find(slotKey);
+                if (slotIt != slotKeyToIndex.end()) {
+                    mergedMaterialIndexMap[key] = slotIt->second;
+                    continue;
                 }
+
+                if (mergedMaterialSet->materials.size() >= 16) {
+                    continue;
+                }
+                auto copy = std::make_shared<Material>(*mat);
+                mergedMaterialSet->materials.push_back(copy);
+                const int idx = static_cast<int>(mergedMaterialSet->materials.size() - 1);
+                slotKeyToIndex[slotKey] = idx;
+                mergedMaterialIndexMap[key] = idx;
             }
         }
     }

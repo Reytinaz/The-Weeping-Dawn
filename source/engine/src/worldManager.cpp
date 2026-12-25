@@ -1,6 +1,8 @@
 #include "worldManager.hpp"
 #include "biome.hpp"
 #include "Character.hpp"
+#include "ParticleEmitter.hpp"
+#include "Sound.hpp"
 #include <filesystem>
 #include <ctime>
 #include <sstream>
@@ -172,6 +174,147 @@ static std::shared_ptr<SourceLight> jsonToLight(const json& j) {
     return light;
 }
 
+static json particleEmitterToJson(const std::shared_ptr<ParticleEmitter>& emitter) {
+    json j;
+    if (!emitter) return j;
+
+    j["className"] = "ParticleEmitter";
+    j["name"] = emitter->name;
+    j["position"] = { emitter->position.x, emitter->position.y, emitter->position.z };
+    j["direction"] = { emitter->direction.x, emitter->direction.y, emitter->direction.z };
+    j["spawnBoxSize"] = { emitter->spawnBoxSize.x, emitter->spawnBoxSize.y, emitter->spawnBoxSize.z };
+    j["spawnRadius"] = emitter->spawnRadius;
+    j["localSpace"] = emitter->localSpace;
+    j["enabled"] = emitter->enabled;
+    j["rate"] = emitter->rate;
+    j["maxParticles"] = emitter->maxParticles;
+    j["spreadAngle"] = emitter->spreadAngle;
+    j["lifetimeMin"] = emitter->lifetimeMin;
+    j["lifetimeMax"] = emitter->lifetimeMax;
+    j["speedMin"] = emitter->speedMin;
+    j["speedMax"] = emitter->speedMax;
+    j["gravity"] = { emitter->gravity.x, emitter->gravity.y, emitter->gravity.z };
+    j["drag"] = emitter->drag;
+    j["initialRotationMin"] = emitter->initialRotationMin;
+    j["initialRotationMax"] = emitter->initialRotationMax;
+    j["rotationSpeedMin"] = emitter->rotationSpeedMin;
+    j["rotationSpeedMax"] = emitter->rotationSpeedMax;
+    if (!emitter->texturePath.empty()) j["texturePath"] = emitter->texturePath;
+    j["colorStart"] = { emitter->colorStart.x, emitter->colorStart.y, emitter->colorStart.z, emitter->colorStart.w };
+    j["colorEnd"] = { emitter->colorEnd.x, emitter->colorEnd.y, emitter->colorEnd.z, emitter->colorEnd.w };
+    j["sizeStart"] = emitter->sizeStart;
+    j["sizeEnd"] = emitter->sizeEnd;
+    j["blendMode"] = (emitter->blendMode == ParticleBlendMode::ADDITIVE) ? "ADDITIVE" : "ALPHA";
+    j["brightness"] = emitter->brightness;
+    j["softEdge"] = emitter->softEdge;
+    j["maxRenderDistance"] = emitter->maxRenderDistance;
+    return j;
+}
+
+static std::shared_ptr<ParticleEmitter> jsonToParticleEmitter(const json& j) {
+    auto emitter = std::make_shared<ParticleEmitter>(j.value("name", "ParticleEmitter"));
+    if (!j.is_object()) return emitter;
+
+    if (j.contains("position") && j["position"].is_array() && j["position"].size() >= 3) {
+        emitter->position = Vector3(j["position"][0].get<float>(), j["position"][1].get<float>(), j["position"][2].get<float>());
+    }
+    if (j.contains("direction") && j["direction"].is_array() && j["direction"].size() >= 3) {
+        emitter->direction = Vector3(j["direction"][0].get<float>(), j["direction"][1].get<float>(), j["direction"][2].get<float>());
+    }
+    if (j.contains("spawnBoxSize") && j["spawnBoxSize"].is_array() && j["spawnBoxSize"].size() >= 3) {
+        emitter->spawnBoxSize = Vector3(j["spawnBoxSize"][0].get<float>(), j["spawnBoxSize"][1].get<float>(), j["spawnBoxSize"][2].get<float>());
+    }
+    emitter->spawnRadius = j.value("spawnRadius", 0.0f);
+    emitter->localSpace = j.value("localSpace", false);
+    emitter->enabled = j.value("enabled", true);
+    emitter->rate = j.value("rate", 15.0f);
+    emitter->maxParticles = j.value("maxParticles", 256);
+    emitter->spreadAngle = j.value("spreadAngle", 25.0f);
+    emitter->lifetimeMin = j.value("lifetimeMin", 0.8f);
+    emitter->lifetimeMax = j.value("lifetimeMax", 1.6f);
+    emitter->speedMin = j.value("speedMin", 1.0f);
+    emitter->speedMax = j.value("speedMax", 3.0f);
+    if (j.contains("gravity") && j["gravity"].is_array() && j["gravity"].size() >= 3) {
+        emitter->gravity = Vector3(j["gravity"][0].get<float>(), j["gravity"][1].get<float>(), j["gravity"][2].get<float>());
+    }
+    emitter->drag = j.value("drag", 0.2f);
+    emitter->initialRotationMin = j.value("initialRotationMin", 0.0f);
+    emitter->initialRotationMax = j.value("initialRotationMax", 360.0f);
+    emitter->rotationSpeedMin = j.value("rotationSpeedMin", -45.0f);
+    emitter->rotationSpeedMax = j.value("rotationSpeedMax", 45.0f);
+    emitter->texturePath = j.value("texturePath", "");
+    if (j.contains("colorStart") && j["colorStart"].is_array() && j["colorStart"].size() >= 4) {
+        emitter->colorStart = Vector4(j["colorStart"][0].get<float>(), j["colorStart"][1].get<float>(), j["colorStart"][2].get<float>(), j["colorStart"][3].get<float>());
+    }
+    if (j.contains("colorEnd") && j["colorEnd"].is_array() && j["colorEnd"].size() >= 4) {
+        emitter->colorEnd = Vector4(j["colorEnd"][0].get<float>(), j["colorEnd"][1].get<float>(), j["colorEnd"][2].get<float>(), j["colorEnd"][3].get<float>());
+    }
+    emitter->sizeStart = j.value("sizeStart", 0.25f);
+    emitter->sizeEnd = j.value("sizeEnd", 0.05f);
+    const std::string mode = j.value("blendMode", "ALPHA");
+    emitter->blendMode = (mode == "ADDITIVE") ? ParticleBlendMode::ADDITIVE : ParticleBlendMode::ALPHA;
+    emitter->brightness = j.value("brightness", 1.0f);
+    emitter->softEdge = j.value("softEdge", 0.5f);
+    emitter->maxRenderDistance = j.value("maxRenderDistance", 120.0f);
+    return emitter;
+}
+
+static json soundToJson(const std::shared_ptr<Sound>& sound) {
+    json j;
+    if (!sound) return j;
+
+    j["className"] = "Sound";
+    j["name"] = sound->name;
+    j["position"] = { sound->position.x, sound->position.y, sound->position.z };
+    j["direction"] = { sound->direction.x, sound->direction.y, sound->direction.z };
+    j["spatial"] = sound->spatial;
+    j["minDistance"] = sound->minDistance;
+    j["maxDistance"] = sound->maxDistance;
+    j["attenuation"] = sound->attenuation;
+    j["dopplerFactor"] = sound->dopplerFactor;
+    j["innerConeAngle"] = sound->innerConeAngle;
+    j["outerConeAngle"] = sound->outerConeAngle;
+    j["outerConeGain"] = sound->outerConeGain;
+    if (!sound->soundPath.empty()) j["soundPath"] = sound->soundPath;
+    j["streaming"] = sound->streaming;
+    j["looping"] = sound->looping;
+    j["playOnStart"] = sound->playOnStart;
+    j["volume"] = sound->volume;
+    j["pitch"] = sound->pitch;
+    j["pan"] = sound->pan;
+    j["group"] = sound->group;
+    return j;
+}
+
+static std::shared_ptr<Sound> jsonToSound(const json& j) {
+    auto sound = std::make_shared<Sound>(j.value("name", "Sound"));
+    if (!j.is_object()) return sound;
+
+    if (j.contains("position") && j["position"].is_array() && j["position"].size() >= 3) {
+        sound->position = Vector3(j["position"][0].get<float>(), j["position"][1].get<float>(), j["position"][2].get<float>());
+    }
+    if (j.contains("direction") && j["direction"].is_array() && j["direction"].size() >= 3) {
+        sound->direction = Vector3(j["direction"][0].get<float>(), j["direction"][1].get<float>(), j["direction"][2].get<float>());
+    }
+    sound->spatial = j.value("spatial", true);
+    sound->minDistance = j.value("minDistance", 2.0f);
+    sound->maxDistance = j.value("maxDistance", 60.0f);
+    sound->attenuation = j.value("attenuation", 1.0f);
+    sound->dopplerFactor = j.value("dopplerFactor", 1.0f);
+    sound->innerConeAngle = j.value("innerConeAngle", 360.0f);
+    sound->outerConeAngle = j.value("outerConeAngle", 360.0f);
+    sound->outerConeGain = j.value("outerConeGain", 1.0f);
+    sound->soundPath = j.value("soundPath", "");
+    sound->streaming = j.value("streaming", false);
+    sound->looping = j.value("looping", false);
+    sound->playOnStart = j.value("playOnStart", false);
+    sound->volume = j.value("volume", 100.0f);
+    sound->pitch = j.value("pitch", 1.0f);
+    sound->pan = j.value("pan", 0.0f);
+    sound->group = j.value("group", "SFX");
+    return sound;
+}
+
 static json instanceToJson(const std::shared_ptr<Instance>& inst) {
     if (!inst) return nullptr;
     if (std::dynamic_pointer_cast<Character>(inst)) return nullptr;
@@ -198,6 +341,12 @@ static json instanceToJson(const std::shared_ptr<Instance>& inst) {
     }
     else if (auto srcLight = std::dynamic_pointer_cast<SourceLight>(inst)) {
         j = lightToJson(srcLight);
+    }
+    else if (auto emitter = std::dynamic_pointer_cast<ParticleEmitter>(inst)) {
+        j = particleEmitterToJson(emitter);
+    }
+    else if (auto sound = std::dynamic_pointer_cast<Sound>(inst)) {
+        j = soundToJson(sound);
     }
     else if (auto container = std::dynamic_pointer_cast<Container>(inst)) {
         j["className"] = container->className.empty() ? "Container" : container->className;
@@ -286,6 +435,12 @@ static std::shared_ptr<Instance> jsonToInstance(const json& sJson) {
     }
     else if (className == "SourceLight") {
         inst = jsonToLight(sJson);
+    }
+    else if (className == "ParticleEmitter") {
+        inst = jsonToParticleEmitter(sJson);
+    }
+    else if (className == "Sound") {
+        inst = jsonToSound(sJson);
     }
     else if (className == "Container") {
         inst = std::make_shared<Container>(sJson.value("name", "Container"), className);
@@ -467,6 +622,7 @@ static json biomeStructureToJson(const BiomeStructure& structure) {
     j["maxSlope"] = structure.maxSlope;
     j["scale"] = { structure.scale.x, structure.scale.y, structure.scale.z };
     j["modelScale"] = { structure.modelScale.x, structure.modelScale.y, structure.modelScale.z };
+    j["positionOffset"] = { structure.positionOffset.x, structure.positionOffset.y, structure.positionOffset.z };
     j["probability"] = structure.probability;
     j["spacing"] = structure.spacing;
     return j;
@@ -487,6 +643,9 @@ static BiomeStructure jsonToBiomeStructure(const json& j) {
     }
     if (j.contains("modelScale") && j["modelScale"].is_array() && j["modelScale"].size() >= 3) {
         structure.modelScale = Vector3(j["modelScale"][0], j["modelScale"][1], j["modelScale"][2]);
+    }
+    if (j.contains("positionOffset") && j["positionOffset"].is_array() && j["positionOffset"].size() >= 3) {
+        structure.positionOffset = Vector3(j["positionOffset"][0], j["positionOffset"][1], j["positionOffset"][2]);
     }
 
     structure.probability = j.value("probability", 0.03f);
@@ -640,7 +799,11 @@ static std::shared_ptr<Dimension> jsonToDimension(const json& j, const std::stri
     else {
         dim->biomes = {
             BiomePresets::createPlainsBiome(),
-            BiomePresets::createMountainsBiome()
+            BiomePresets::createMountainsBiome(),
+            BiomePresets::createFieldsBiome(),
+            BiomePresets::createPineWoodsBiome(),
+            BiomePresets::createGreatwoodsBiome(),
+            BiomePresets::createDesertsBiome()
         };
     }
 
@@ -1110,6 +1273,10 @@ bool WorldManager::createNewWorld(const std::string& filename,
     json biomesJson = json::array();
     biomesJson.push_back(biomeToJson(BiomePresets::createPlainsBiome()));
     biomesJson.push_back(biomeToJson(BiomePresets::createMountainsBiome()));
+    biomesJson.push_back(biomeToJson(BiomePresets::createFieldsBiome()));
+    biomesJson.push_back(biomeToJson(BiomePresets::createPineWoodsBiome()));
+    biomesJson.push_back(biomeToJson(BiomePresets::createGreatwoodsBiome()));
+    biomesJson.push_back(biomeToJson(BiomePresets::createDesertsBiome()));
     dimJson["biomes"] = biomesJson;
 
     json sunLight;

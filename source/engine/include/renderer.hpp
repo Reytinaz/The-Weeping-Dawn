@@ -7,6 +7,7 @@
 #include "shader.hpp"
 #include "shadowMap.hpp"
 #include "lightManager.hpp"
+#include "particleSystem.hpp"
 #include "skybox.hpp"
 #include "postProcessing.hpp"
 #include "dimensionManager.hpp"
@@ -66,6 +67,7 @@ private:
     std::unique_ptr<PostProcess> postProcess;
     Dimension* currentDimension = nullptr;
     LightManager lightManager;
+    ParticleSystem particleSystem;
     std::vector<SourceLight*> activeLightsScratch;
     std::vector<GodRayParams> rayParams;
 
@@ -110,6 +112,8 @@ public:
     void debugRenderCascade(int cascadeIndex) const;
     void setChunkManager(ChunkManager* chunkManage);
     void setCurrentDimension(Dimension* dimension);
+    ParticleSystem& getParticleSystem() { return particleSystem; }
+    const ParticleSystem& getParticleSystem() const { return particleSystem; }
     Vector2 getScreenPosition(const Vector3& worldPos);
 };
 

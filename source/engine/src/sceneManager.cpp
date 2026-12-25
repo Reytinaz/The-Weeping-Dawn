@@ -42,6 +42,42 @@ std::vector<std::shared_ptr<SourceLight>> SceneManager::collectLights() const {
     return result;
 }
 
+std::vector<std::shared_ptr<ParticleEmitter>> SceneManager::collectParticleEmitters() const {
+    std::vector<std::shared_ptr<ParticleEmitter>> result;
+    if (!workspace) return result;
+
+    std::function<void(const std::shared_ptr<Instance>&)> traverse = [&](const std::shared_ptr<Instance>& node) {
+        if (!node) return;
+        if (auto emitter = std::dynamic_pointer_cast<ParticleEmitter>(node)) {
+            result.push_back(emitter);
+        }
+        for (const auto& child : node->children) {
+            traverse(child);
+        }
+    };
+
+    traverse(workspace);
+    return result;
+}
+
+std::vector<std::shared_ptr<Sound>> SceneManager::collectSounds() const {
+    std::vector<std::shared_ptr<Sound>> result;
+
+    std::function<void(const std::shared_ptr<Instance>&)> traverse = [&](const std::shared_ptr<Instance>& node) {
+        if (!node) return;
+        if (auto sound = std::dynamic_pointer_cast<Sound>(node)) {
+            result.push_back(sound);
+        }
+        for (const auto& child : node->children) {
+            traverse(child);
+        }
+    };
+
+    if (workspace) traverse(workspace);
+    if (interface) traverse(interface);
+    return result;
+}
+
 std::vector<std::shared_ptr<InstanceUI>> SceneManager::collectVisibleUI() const {
     std::vector<std::shared_ptr<InstanceUI>> visibleElements;
     if (!interface) return visibleElements;

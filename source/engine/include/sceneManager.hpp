@@ -9,6 +9,8 @@
 #include "Object3D.hpp"
 #include "SourceLight.hpp"
 #include "Character.hpp"
+#include "ParticleEmitter.hpp"
+#include "Sound.hpp"
 #include "Image.hpp"
 
 class SceneManager {
@@ -19,6 +21,8 @@ public:
 
     std::vector<std::shared_ptr<Object3D>> collect3DObjects() const;
     std::vector<std::shared_ptr<SourceLight>> collectLights() const;
+    std::vector<std::shared_ptr<ParticleEmitter>> collectParticleEmitters() const;
+    std::vector<std::shared_ptr<Sound>> collectSounds() const;
     std::vector<std::shared_ptr<InstanceUI>> collectVisibleUI() const;
 
     void renderInterface(sf::RenderWindow& window) const;

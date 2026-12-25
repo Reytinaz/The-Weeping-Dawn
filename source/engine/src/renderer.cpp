@@ -43,6 +43,7 @@ Renderer::Renderer(int w, int h)
     : width(std::max(w, 1)), height(std::max(h, 1)) {}
 
 Renderer::~Renderer() {
+    particleSystem.cleanup();
     lightManager.cleanup();
     postProcess.reset();
     shadowMap.reset();
@@ -465,6 +466,9 @@ bool Renderer::init() {
         std::cerr << "Failed to init light manager" << std::endl;
         return false;
     }
+    if (!particleSystem.init()) {
+        std::cerr << "Failed to init particle system" << std::endl;
+    }
 
     if (chunkManager) {
         shadowMap->setChunkManager(chunkManager);
@@ -852,7 +856,11 @@ void Renderer::render(const std::vector<std::shared_ptr<Object3D>>& objects, con
     if (useComposite) {
         currentDimension->renderSkybox(camera);
         skyboxRenderedInPass = true;
+        particleSystem.render(*camera, fogStart, fogEnd, currentDimension->skyColor);
         renderCompositePass(fogStart, fogEnd);
+    }
+    else {
+        particleSystem.render(*camera, fogStart, fogEnd, currentDimension->skyColor);
     }
 
     glActiveTexture(GL_TEXTURE0);

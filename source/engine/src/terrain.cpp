@@ -84,7 +84,7 @@ float computeMountainHeight(float worldX, float worldZ, const PerlinNoise& n,
         fFreq *= 2.05f;
     }
     const float foot01 = std::clamp((fSum / std::max(fMax, 1e-5f)) * 0.5f + 0.5f, 0.0f, 1.0f);
-    const float foothillH = std::pow(foot01, 1.25f) * 20.0f;
+    const float foothillH = std::pow(foot01, 1.25f) * 26.0f;
 
     // Stage 2: large massif envelope keeps outer skirts low and clusters high peaks in range cores.
     float mSum = n.noise(wx * 0.0026f - 41.0f, wz * 0.0026f + 17.0f) * 0.68f
@@ -119,11 +119,14 @@ float computeMountainHeight(float worldX, float worldZ, const PerlinNoise& n,
 
     // Gate tall peaks softly by biome weight so borders always begin as slow foothills.
     const float peakGate = smoothstep(0.32f, 0.96f, biomeWeight);
-    const float peakAmp = (params.amplitude > 60.0f) ? params.amplitude : 95.0f;
+    // Boost legacy mountain worlds saved with lower amplitude (~92) so peaks stay towering everywhere.
+    const float peakAmp = (params.amplitude > 120.0f)
+        ? params.amplitude
+        : ((params.amplitude > 60.0f) ? (params.amplitude * 1.75f) : 165.0f);
 
     // Stage 4: subtle rocky slope relief concentrated high on mountain sides.
     const float detail = (n.noise(wx * 0.020f + 7.1f, wz * 0.020f - 4.9f) * 0.65f
-        + n.noise(wx * 0.040f - 3.3f, wz * 0.040f + 9.2f) * 0.35f) * 2.4f;
+        + n.noise(wx * 0.040f - 3.3f, wz * 0.040f + 9.2f) * 0.35f) * 3.2f;
 
     return -1.0f + foothillH + peakCurve * peakAmp * massif * peakGate
         + detail * (0.12f + 0.88f * massif * peakGate);
@@ -1347,8 +1350,8 @@ void Terrain::generateMaterials(std::shared_ptr<PerlinNoise> noise, float baseFr
                 // Remap legacy low mountain material bands to match tall foothills-to-peaks elevation.
                 int localMatIdx = 0;
                 if (hasLegacyMountainMaterials(biome.get())) {
-                    if (height < 14.0f) localMatIdx = 0;
-                    else if (height < 48.0f) localMatIdx = 1;
+                    if (height < 18.0f) localMatIdx = 0;
+                    else if (height < 76.0f) localMatIdx = 1;
                     else localMatIdx = 2;
                 }
                 else {
@@ -1867,21 +1870,47 @@ void Terrain::generateStructures(unsigned int seed, Engine& engine) {
                 if (!tooClose && dist01(rng) < prob) {
                     // Anchor structure to the lowest point across its base footprint so roots and rocks
                     // never hover above downhill terrain on slopes.
-                    const float footR = std::clamp(std::max(structDef.scale.x, structDef.scale.z) * 0.48f, 0.35f, 1.8f);
+                    const float footR = std::clamp(std::max(structDef.scale.x, structDef.scale.z) * 0.62f, 0.35f, 3.2f);
                     float anchorY = height;
                     for (int si = 0; si < 8; ++si) {
                         const float ang = static_cast<float>(si) * (0.25f * kPi);
-                        const float sh = sampleSurfPaddedAt(worldX + std::cos(ang) * footR, worldZ + std::sin(ang) * footR);
-                        anchorY = std::min(anchorY, sh);
+                        const float cs = std::cos(ang);
+                        const float sn = std::sin(ang);
+                        const float shOuter = sampleSurfPaddedAt(worldX + cs * footR, worldZ + sn * footR);
+                        const float shMid = sampleSurfPaddedAt(worldX + cs * (footR * 0.5f), worldZ + sn * (footR * 0.5f));
+                        anchorY = std::min(anchorY, std::min(shOuter, shMid));
                     }
-                    // Guard against steep edge drops while ensuring solid downhill contact.
-                    anchorY = std::max(anchorY, height - 1.25f);
+                    // Guard against extreme cliff drops while ensuring full downhill contact on mountain slopes.
+                    const float maxDrop = std::max(2.0f, std::max(structDef.scale.x, structDef.scale.z) * 0.85f);
+                    anchorY = std::max(anchorY, height - maxDrop);
+
+                    // Compute a safe vertical embedding offset for legacy world files where positionOffset
+                    // was not serialized and defaulted to (0, 0, 0).
+                    Vector3 effectiveOffset = structDef.positionOffset;
+                    if (std::abs(effectiveOffset.y) < 1e-4f) {
+                        std::string lowerPath = structDef.modelPath;
+                        for (char& c : lowerPath) {
+                            if (c == '\\') c = '/';
+                            else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                        }
+                        auto applyNormYFallback = [&](float normYMin, float embedDepth) {
+                            const float needed = -embedDepth + 0.25f - (0.5f + normYMin) * structDef.scale.y;
+                            effectiveOffset.y = std::min(effectiveOffset.y, needed);
+                        };
+                        if (lowerPath.find("rock3.obj") != std::string::npos) applyNormYFallback(-0.134f, 0.40f);
+                        else if (lowerPath.find("rock4.obj") != std::string::npos) applyNormYFallback(-0.214f, 0.40f);
+                        else if (lowerPath.find("rock5.obj") != std::string::npos) applyNormYFallback(-0.196f, 0.40f);
+                        else if (lowerPath.find("rock2.obj") != std::string::npos) applyNormYFallback(-0.482f, 0.45f);
+                        else if (lowerPath.find("rock.obj") != std::string::npos) applyNormYFallback(-0.243f, 0.40f);
+                        else if (lowerPath.find("bush.obj") != std::string::npos) applyNormYFallback(-0.272f, 0.22f);
+                        else if (lowerPath.find("oldtree.obj") != std::string::npos) applyNormYFallback(-0.466f, 0.55f);
+                    }
 
                     auto obj = std::make_shared<Object3D>(structDef.name, ObjectType::CUSTOM);
                     obj->modelPath = structDef.modelPath;
                     obj->scale = structDef.scale;
                     obj->modelScale = structDef.modelScale;
-                    obj->position = Vector3(worldX, anchorY + structDef.scale.y * 0.5f - 0.25f, worldZ) + structDef.positionOffset;
+                    obj->position = Vector3(worldX, anchorY + structDef.scale.y * 0.5f - 0.25f, worldZ) + effectiveOffset;
                     obj->rotation.y = dist01(rng) * 2.0f * 3.14159f;
                     obj->isStatic = true;
                     obj->color[0] = 1.0f; obj->color[1] = 1.0f; obj->color[2] = 1.0f;

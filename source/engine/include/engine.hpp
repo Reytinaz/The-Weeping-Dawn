@@ -6,6 +6,7 @@
 #include "renderer.hpp"
 #include "worldManager.hpp"
 #include "dimensionManager.hpp"
+#include "audioManager.hpp"
 #include "settings.hpp"
 #include <functional>
 #include <thread>
@@ -59,6 +60,7 @@ private:
 	std::unordered_map<std::string, std::shared_ptr<Object3D>> modelCache;
 	std::unique_ptr<ChunkManager> ownedChunkManager;
 	std::unique_ptr<Physics> ownedPhysics;
+	std::unique_ptr<AudioManager> ownedAudioManager;
 	sf::Font uiFont;
 	std::unique_ptr<GameUI> ownedUI;
 
@@ -131,6 +133,8 @@ public:
 	sf::Vector2u getWindowSize() const;
 	std::shared_ptr<Camera>& getMainCamera();
 	Renderer& getRenderer();
+	AudioManager& getAudioManager();
+	ParticleSystem& getParticleSystem();
 	GameUI* getUI() const { return ownedUI.get(); }
 	const sf::Font& getUIFont() const { return uiFont; }
 	bool isInGame() const;
